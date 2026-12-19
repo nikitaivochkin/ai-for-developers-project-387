@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.tsbuildinfo
+backend/calendar.sqlite3*
+
+.kimi-code/mcp.json
+.kimi-code/sessions/
+.kimi-code/credentials/
+.kimi-code/session_index.jsonl
+.kimi-code/user-history/
+.env
+.env.*

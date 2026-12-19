@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "render": {
+      "url": "https://mcp.render.com/mcp",
+      "bearerTokenEnvVar": "RENDER_API_KEY"
+    }
+  }
+}

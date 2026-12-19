@@ -1,0 +1,23 @@
+# Generated from the TypeSpec OpenAPI contract by OpenAPI Generator.
+from fastapi import HTTPException, Response
+{{#imports}}
+{{import}}
+{{/imports}}
+
+
+class Base{{classname}}:
+{{#operations}}
+{{#operation}}
+    def {{operationId}}(
+        self,
+        {{#allParams}}
+        {{>impl_argument_definition}},
+        {{/allParams}}
+        {{#bodyParam}}
+        response: Response,
+        {{/bodyParam}}
+    ) -> {{returnType}}{{^returnType}}None{{/returnType}}:
+        raise HTTPException(status_code=501)
+
+{{/operation}}
+{{/operations}}

@@ -1,0 +1,1315 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "Календарь звонков",
+    "version": "0.0.0"
+  },
+  "tags": [],
+  "paths": {
+    "/api/booking-window": {
+      "get": {
+        "operationId": "getBookingWindow",
+        "description": "14 календарных дней, начиная с завтрашнего дня по Москве.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingWindow"
+                },
+                "example": {
+                  "firstDate": "2026-12-08T00:00:00+03:00",
+                  "lastDate": "2026-12-21T00:00:00+03:00"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "operationId": "health",
+        "description": "Существующая проверка доступности сервера.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "ok"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
+                },
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/meeting-types": {
+      "get": {
+        "operationId": "listMeetingTypes",
+        "description": "Все типы в порядке создания, включая типы без свободного времени.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MeetingType"
+                  }
+                },
+                "examples": {
+                  "Подготовленный тип": {
+                    "summary": "Подготовленный тип",
+                    "value": [
+                      {
+                        "id": "intro",
+                        "name": "Знакомство",
+                        "description": "Обсудим задачу",
+                        "durationMinutes": 30
+                      }
+                    ]
+                  },
+                  "Пустая база": {
+                    "summary": "Пустая база",
+                    "value": []
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createMeetingType",
+        "description": "Создание типа не занимает время. Повтор идентификатора сохраняет исходный тип.",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "The request has succeeded and a new resource has been created as a result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetingType"
+                },
+                "example": {
+                  "id": "intro",
+                  "name": "Знакомство",
+                  "description": "Обсудим задачу",
+                  "durationMinutes": 30
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state of the server.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TypeIdTaken"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Client error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MeetingTypeInput"
+              },
+              "example": {
+                "id": "intro",
+                "name": "Знакомство",
+                "description": "Обсудим задачу",
+                "durationMinutes": 30
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/meeting-types/{id}/availability": {
+      "get": {
+        "operationId": "listCalendarDays",
+        "description": "Каждая московская дата включительного диапазона (1–42 дня) по порядку.\nДоступность каждого старта учитывает встречи всех типов.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "firstDate",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "explode": false
+          },
+          {
+            "name": "lastDate",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "explode": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CalendarDay"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server cannot find the requested resource.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TypeNotFound"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Client error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/meeting-types/{id}/slots": {
+      "get": {
+        "operationId": "listFreeIntervals",
+        "description": "Интервалы выбранного типа по возрастанию начала. Весь интервал входит в 09:00–18:00\nпо Москве и свободен для владельца. Возможные старты идут от 09:00 с шагом 15 минут.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "explode": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TimeInterval"
+                  }
+                },
+                "examples": {
+                  "Остался один интервал": {
+                    "summary": "Остался один интервал",
+                    "value": [
+                      {
+                        "startAt": "2026-12-08T10:00:00+03:00",
+                        "endAt": "2026-12-08T10:30:00+03:00"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server cannot find the requested resource.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TypeNotFound"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state of the server.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DateOutsideWindow"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Client error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/meetings": {
+      "post": {
+        "operationId": "confirmMeeting",
+        "description": "Первый запрос атомарно сохраняет встречу и ключ. Повтор с теми же данными возвращает\nисходный ответ до проверки текущего окна и занятости. Истечение ожидания записи — 503.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/IdempotencyKey"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Meeting"
+                },
+                "examples": {
+                  "Ответ на повтор": {
+                    "summary": "Ответ на повтор",
+                    "value": {
+                      "id": "meeting-1",
+                      "meetingTypeId": "intro",
+                      "meetingTypeName": "Знакомство",
+                      "startAt": "2026-12-08T10:00:00+03:00",
+                      "endAt": "2026-12-08T10:30:00+03:00"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The request has succeeded and a new resource has been created as a result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Meeting"
+                },
+                "examples": {
+                  "Первая запись": {
+                    "summary": "Первая запись",
+                    "value": {
+                      "id": "meeting-1",
+                      "meetingTypeId": "intro",
+                      "meetingTypeName": "Знакомство",
+                      "startAt": "2026-12-08T10:00:00+03:00",
+                      "endAt": "2026-12-08T10:30:00+03:00"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server cannot find the requested resource.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TypeNotFound"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state of the server.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DateOutsideWindow"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SlotTaken"
+                    },
+                    {
+                      "$ref": "#/components/schemas/KeyReused"
+                    }
+                  ]
+                },
+                "examples": {
+                  "Интервал занял другой гость": {
+                    "summary": "Интервал занял другой гость",
+                    "value": {
+                      "type": "/problems/slot_taken",
+                      "title": "Время уже занято",
+                      "status": 409,
+                      "code": "slot_taken"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Client error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblem"
+                },
+                "examples": {
+                  "Две ошибки полей за одну отправку": {
+                    "summary": "Две ошибки полей за одну отправку",
+                    "value": {
+                      "type": "/problems/validation_failed",
+                      "title": "Ошибки в полях запроса",
+                      "status": 422,
+                      "code": "validation_failed",
+                      "errors": [
+                        {
+                          "in": "body",
+                          "pointer": "/guestName",
+                          "code": "invalid_value",
+                          "detail": "Enter a nonblank name."
+                        },
+                        {
+                          "in": "body",
+                          "pointer": "/email",
+                          "code": "invalid_email",
+                          "detail": "Enter a valid email address."
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailable"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmMeetingInput"
+              },
+              "examples": {
+                "Интервал занял другой гость": {
+                  "summary": "Интервал занял другой гость",
+                  "value": {
+                    "meetingTypeId": "intro",
+                    "startAt": "2026-12-08T10:00:00+03:00",
+                    "guestName": "Анна",
+                    "email": "anna@example.com"
+                  }
+                },
+                "Ответ на повтор": {
+                  "summary": "Ответ на повтор",
+                  "value": {
+                    "meetingTypeId": "intro",
+                    "startAt": "2026-12-08T10:00:00+03:00",
+                    "guestName": "Анна",
+                    "email": "anna@example.com"
+                  }
+                },
+                "Первая запись": {
+                  "summary": "Первая запись",
+                  "value": {
+                    "meetingTypeId": "intro",
+                    "startAt": "2026-12-08T10:00:00+03:00",
+                    "guestName": "Анна",
+                    "email": "anna@example.com"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/meetings/upcoming": {
+      "get": {
+        "operationId": "listUpcomingMeetings",
+        "description": "Подтверждённые встречи всех типов с началом строго позже текущего момента,\nотсортированные по возрастанию начала.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UpcomingMeeting"
+                  }
+                },
+                "example": [
+                  {
+                    "id": "meeting-1",
+                    "meetingTypeId": "intro",
+                    "meetingTypeName": "Знакомство",
+                    "startAt": "2026-12-08T10:00:00+03:00",
+                    "endAt": "2026-12-08T10:30:00+03:00",
+                    "guestName": "Анна",
+                    "email": "anna@example.com"
+                  }
+                ]
+              }
+            }
+          },
+          "500": {
+            "description": "Server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "BodyFieldError": {
+        "type": "object",
+        "required": [
+          "in",
+          "pointer"
+        ],
+        "properties": {
+          "in": {
+            "type": "string",
+            "enum": [
+              "body"
+            ]
+          },
+          "pointer": {
+            "type": "string",
+            "description": "JSON Pointer относительно тела запроса."
+          }
+        },
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/FieldError"
+          }
+        ]
+      },
+      "BookingWindow": {
+        "type": "object",
+        "required": [
+          "firstDate",
+          "lastDate"
+        ],
+        "properties": {
+          "firstDate": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastDate": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "description": "Включительные границы — полночь первой и последней дат в Europe/Moscow."
+      },
+      "CalendarDay": {
+        "type": "object",
+        "required": [
+          "date",
+          "inBookingWindow",
+          "slots"
+        ],
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "inBookingWindow": {
+            "type": "boolean"
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CalendarSlot"
+            }
+          }
+        },
+        "description": "За пределами окна slots пуст. Внутри окна перечислены все старты в рабочие часы."
+      },
+      "CalendarSlot": {
+        "type": "object",
+        "required": [
+          "startAt",
+          "endAt",
+          "available"
+        ],
+        "properties": {
+          "startAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "available": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ConfirmMeetingInput": {
+        "type": "object",
+        "required": [
+          "meetingTypeId",
+          "startAt",
+          "guestName",
+          "email"
+        ],
+        "properties": {
+          "meetingTypeId": {
+            "$ref": "#/components/schemas/MeetingTypeId"
+          },
+          "startAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Один из стартов с шагом 15 минут. Окончание рассчитывает сервер."
+          },
+          "guestName": {
+            "$ref": "#/components/schemas/NonBlankText"
+          },
+          "email": {
+            "$ref": "#/components/schemas/EmailAddress"
+          }
+        }
+      },
+      "DateOutsideWindow": {
+        "type": "object",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "/problems/date_outside_booking_window"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "description": "Краткое название на русском."
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              409
+            ]
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "date_outside_booking_window"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "description": "Пояснение на английском."
+          }
+        }
+      },
+      "DurationMinutes": {
+        "type": "integer",
+        "format": "int32",
+        "minimum": 1,
+        "maximum": 540
+      },
+      "EmailAddress": {
+        "type": "string",
+        "format": "email"
+      },
+      "FieldError": {
+        "type": "object",
+        "required": [
+          "code",
+          "detail"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/FieldErrorCode"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "FieldErrorCode": {
+        "type": "string",
+        "enum": [
+          "required",
+          "invalid_value",
+          "invalid_email"
+        ],
+        "description": "Причина ошибки отдельного поля. detail содержит пояснение на английском."
+      },
+      "GuestContacts": {
+        "type": "object",
+        "required": [
+          "guestName",
+          "email"
+        ],
+        "properties": {
+          "guestName": {
+            "$ref": "#/components/schemas/NonBlankText"
+          },
+          "email": {
+            "$ref": "#/components/schemas/EmailAddress"
+          }
+        }
+      },
+      "HeaderFieldError": {
+        "type": "object",
+        "required": [
+          "in",
+          "name"
+        ],
+        "properties": {
+          "in": {
+            "type": "string",
+            "enum": [
+              "header"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "enum": [
+              "Idempotency-Key"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/FieldError"
+          }
+        ]
+      },
+      "IdempotencyKey": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "InternalError": {
+        "type": "object",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "/problems/internal_error"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "description": "Краткое название на русском."
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              500
+            ]
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "internal_error"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "description": "Пояснение на английском."
+          }
+        }
+      },
+      "KeyReused": {
+        "type": "object",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "/problems/idempotency_key_reused"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "description": "Краткое название на русском."
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              409
+            ]
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "idempotency_key_reused"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "description": "Пояснение на английском."
+          }
+        }
+      },
+      "Meeting": {
+        "type": "object",
+        "required": [
+          "id",
+          "meetingTypeId",
+          "meetingTypeName",
+          "startAt",
+          "endAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "meetingTypeId": {
+            "$ref": "#/components/schemas/MeetingTypeId"
+          },
+          "meetingTypeName": {
+            "$ref": "#/components/schemas/NonBlankText"
+          },
+          "startAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "description": "Ответ гостю при создании и при повторном получении той же встречи."
+      },
+      "MeetingDescription": {
+        "type": "string",
+        "pattern": "^[\\s\\S]*[^\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]",
+        "description": "Для описания пробельными считаются Unicode White_Space и U+FEFF."
+      },
+      "MeetingType": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "durationMinutes"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/MeetingTypeId"
+          },
+          "name": {
+            "$ref": "#/components/schemas/NonBlankText"
+          },
+          "description": {
+            "$ref": "#/components/schemas/MeetingDescription"
+          },
+          "durationMinutes": {
+            "$ref": "#/components/schemas/DurationMinutes"
+          }
+        },
+        "description": "Каноническое представление для ответа на создание и для каталога."
+      },
+      "MeetingTypeId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+      },
+      "MeetingTypeInput": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "durationMinutes"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/MeetingTypeId"
+          },
+          "name": {
+            "$ref": "#/components/schemas/NonBlankText"
+          },
+          "description": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MeetingDescription"
+              }
+            ],
+            "description": "Сервер обрезает пробелы по краям."
+          },
+          "durationMinutes": {
+            "$ref": "#/components/schemas/DurationMinutes"
+          }
+        }
+      },
+      "NonBlankText": {
+        "type": "string",
+        "pattern": "\\S",
+        "description": "После удаления пробелов по краям остаётся хотя бы один непробельный символ."
+      },
+      "ProblemCode": {
+        "type": "string",
+        "enum": [
+          "validation_failed",
+          "meeting_type_not_found",
+          "meeting_type_id_taken",
+          "date_outside_booking_window",
+          "slot_taken",
+          "idempotency_key_reused",
+          "internal_error",
+          "service_unavailable"
+        ],
+        "description": "Закрытый набор исходов HTTP для обработки и перевода на клиенте."
+      },
+      "QueryFieldError": {
+        "type": "object",
+        "required": [
+          "in",
+          "name"
+        ],
+        "properties": {
+          "in": {
+            "type": "string",
+            "enum": [
+              "query"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/FieldError"
+          }
+        ]
+      },
+      "ServiceUnavailable": {
+        "type": "object",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "/problems/service_unavailable"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "description": "Краткое название на русском."
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              503
+            ]
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "service_unavailable"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "description": "Пояснение на английском."
+          }
+        }
+      },
+      "SlotTaken": {
+        "type": "object",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "/problems/slot_taken"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "description": "Краткое название на русском."
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              409
+            ]
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "slot_taken"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "description": "Пояснение на английском."
+          }
+        }
+      },
+      "TimeInterval": {
+        "type": "object",
+        "required": [
+          "startAt",
+          "endAt"
+        ],
+        "properties": {
+          "startAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "description": "Полуоткрытый интервал. Окончание одного звонка может совпадать с началом другого."
+      },
+      "TypeIdTaken": {
+        "type": "object",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "/problems/meeting_type_id_taken"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "description": "Краткое название на русском."
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              409
+            ]
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "meeting_type_id_taken"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "description": "Пояснение на английском."
+          }
+        }
+      },
+      "TypeNotFound": {
+        "type": "object",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "/problems/meeting_type_not_found"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "description": "Краткое название на русском."
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              404
+            ]
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "meeting_type_not_found"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "description": "Пояснение на английском."
+          }
+        }
+      },
+      "UpcomingMeeting": {
+        "type": "object",
+        "required": [
+          "id",
+          "meetingTypeId",
+          "meetingTypeName",
+          "startAt",
+          "endAt",
+          "guestName",
+          "email"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "meetingTypeId": {
+            "$ref": "#/components/schemas/MeetingTypeId"
+          },
+          "meetingTypeName": {
+            "$ref": "#/components/schemas/NonBlankText"
+          },
+          "startAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "guestName": {
+            "$ref": "#/components/schemas/NonBlankText"
+          },
+          "email": {
+            "$ref": "#/components/schemas/EmailAddress"
+          }
+        }
+      },
+      "ValidationProblem": {
+        "type": "object",
+        "required": [
+          "errors"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BodyFieldError"
+                },
+                {
+                  "$ref": "#/components/schemas/QueryFieldError"
+                },
+                {
+                  "$ref": "#/components/schemas/HeaderFieldError"
+                }
+              ]
+            },
+            "minItems": 1,
+            "description": "Все обнаруженные ошибки в одном ответе."
+          }
+        },
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "title",
+              "status",
+              "code"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "/problems/validation_failed"
+                ]
+              },
+              "title": {
+                "type": "string",
+                "description": "Краткое название на русском."
+              },
+              "status": {
+                "type": "number",
+                "enum": [
+                  422
+                ]
+              },
+              "code": {
+                "type": "string",
+                "enum": [
+                  "validation_failed"
+                ]
+              },
+              "detail": {
+                "type": "string",
+                "description": "Пояснение на английском."
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

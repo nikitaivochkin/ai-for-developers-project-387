@@ -1,0 +1,49 @@
+amends "package://github.com/jdx/hk/releases/download/v2.11.1/hk@2.11.1#/Config.pkl"
+import "package://github.com/jdx/hk/releases/download/v2.11.1/hk@2.11.1#/Builtins.pkl"
+
+hooks {
+  ["pre-commit"] {
+    stash = "git"
+    steps {
+      ["ruff-lint"] {
+        dir = "backend"
+        glob = "**/*.{py,pyi}"
+        check = new Command {
+          argv = List("uv", "run", "--no-sync", "ruff", "check", "--", "{{files}}")
+        }
+      }
+      ["ruff-format"] {
+        dir = "backend"
+        glob = "**/*.{py,pyi}"
+        check = new Command {
+          argv = List("uv", "run", "--no-sync", "ruff", "format", "--check", "--", "{{files}}")
+        }
+      }
+      ["oxlint"] {
+        dir = "frontend"
+        glob = Builtins.ox_lint.glob
+        check = new Command {
+          argv = List("npm", "run", "lint", "--", "--", "{{files}}")
+        }
+      }
+      ["oxfmt"] {
+        dir = "frontend"
+        glob = Builtins.oxfmt.glob
+        exclude = Builtins.oxfmt.exclude
+        check = new Command {
+          argv = List("npm", "run", "fmt:check", "--", "--", "{{files}}")
+        }
+      }
+    }
+  }
+  ["commit-msg"] {
+    steps {
+      ["conventional-commit"] = Builtins.check_conventional_commit
+    }
+  }
+  ["pre-push"] {
+    steps {
+      ["check"] { check = "mise run check" }
+    }
+  }
+}

@@ -1,0 +1,38 @@
+# Generated from the TypeSpec OpenAPI contract by OpenAPI Generator.
+from fastapi import APIRouter, Body, Header, Path, Query, Response
+import request_models
+from calendar_api import CalendarApi
+from typing import Annotated
+from request_params import FullDate, HyphenatedUUID
+{{#imports}}
+{{import}}
+{{/imports}}
+
+router = APIRouter()
+handlers = CalendarApi()
+{{#operations}}
+{{#operation}}
+
+
+@router.{{#lambda.lowercase}}{{httpMethod}}{{/lambda.lowercase}}(
+    "{{{path}}}",
+    response_model_exclude_none=True,
+    responses={
+        {{#responses}}
+        {{code}}: {"description": "{{{message}}}"{{#dataType}}, "model": {{dataType}}{{/dataType}}},
+        {{/responses}}
+    },
+)
+def {{operationId}}(
+    {{#bodyParam}}
+    response: Response,
+    {{/bodyParam}}
+    {{#allParams}}
+    {{#-first}}*,
+    {{/-first}}{{>endpoint_argument_definition}},
+    {{/allParams}}
+) -> {{returnType}}{{^returnType}}None{{/returnType}}:
+    {{#notes}}"""{{.}}"""
+    {{/notes}}return handlers.{{operationId}}({{#allParams}}{{>impl_argument}}{{^-last}}, {{/-last}}{{/allParams}}{{#bodyParam}}, response=response{{/bodyParam}})
+{{/operation}}
+{{/operations}}

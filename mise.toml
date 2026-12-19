@@ -1,0 +1,88 @@
+min_version = "2026.12.3"
+
+[settings]
+experimental = true
+
+[tools]
+node = "24.22.2"
+python = "3.12.12"
+uv = "0.9.28"
+hk = { version = "2.11.1", workflow = "release.yml" }
+pkl = "0.33.0"
+pitchfork = "2.37.0"
+
+[env]
+UV_PYTHON_PREFERENCE = "only-system"
+UV_HTTP_TIMEOUT = "180"
+
+[daemons.backend]
+run = "exec uv run --directory backend --locked uvicorn main:app --host 127.0.0.1 --port {{ port }} --reload"
+port = 8000
+ready_port = 8000
+proxy = false
+
+[daemons.frontend]
+run = "exec npm --prefix frontend run dev -- --host 127.0.0.1 --port {{ port }} --strictPort"
+port = 5173
+ready_port = 5173
+proxy = false
+
+[tasks.setup]
+run = [
+  'uv sync --directory backend --locked --python "$(mise which python)"',
+  "npm ci --prefix frontend",
+  "npm ci --prefix api",
+  "hk install --mise",
+]
+
+[tasks.dev]
+run = "mise daemons start"
+
+[tasks.lint]
+run = [
+  "uv run --directory backend --locked ruff check .",
+  "npm --prefix frontend run lint",
+  "npm --prefix frontend run lint:fsd",
+]
+
+[tasks."format-check"]
+run = [
+  "uv run --directory backend --locked ruff format --check .",
+  "npm --prefix frontend run fmt:check",
+]
+
+[tasks.typecheck]
+run = [
+  "uv run --directory backend --locked ty check",
+  "npm --prefix frontend run typecheck",
+]
+
+[tasks.build]
+run = "npm --prefix frontend run build"
+
+[tasks.test]
+run = [
+  "uv run --directory backend --locked pytest",
+  "npm --prefix frontend test",
+]
+
+[tasks."test-browser"]
+run = [
+  "uv run --directory backend --locked playwright install --only-shell chromium",
+  "uv run --directory backend --locked pytest tests/browser_booking.py",
+]
+
+[tasks.check]
+depends = ["lint", "format-check", "typecheck", "build", "test", "test-browser", "check-generated", "check-dockerfile"]
+
+[tasks."check-generated"]
+run = "python api/generate.py --check"
+
+[tasks."generate-api"]
+run = "python api/generate.py"
+
+[tasks."check-dockerfile"]
+run = "python docker/generate.py --check"
+
+[tasks."generate-dockerfile"]
+run = "python docker/generate.py"
