@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.5.1...v0.5.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **api:** install OpenAPI Generator and Java during setup ([#1](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/1)) ([f39141a](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/f39141a4d475e9d9afe947ca795675f18f4a6c40))
+
 ## [0.5.1](https://github.com/nikitaivochkin/ai-for-developers-project-386/compare/v0.5.0...v0.5.1) (2026-12-12)
 
 
