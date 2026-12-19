@@ -23,7 +23,7 @@ jobs:
       - name: Install Chromium system dependencies
         run: mise exec -- uv run --directory backend --locked playwright install-deps chromium
       - run: mise run check
-      - name: Repeat both browser scenarios while the frontend dev server is running
+      - name: Repeat browser tests while the frontend dev server is running
         run: |
           mise daemons start frontend
           trap 'mise daemons stop frontend' EXIT

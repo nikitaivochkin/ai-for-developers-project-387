@@ -1,0 +1,8 @@
+[project]
+name = "booking-api-contract"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "jdk4py==21.0.13.1",
+    "openapi-generator-cli[jdk4py]==7.17.0",
+]

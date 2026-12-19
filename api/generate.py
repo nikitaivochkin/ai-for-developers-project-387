@@ -1,14 +1,17 @@
 """Generate the frontend SDK and backend models and routes from the same contract."""
 
 import argparse
+import os
 import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 API = ROOT / "api"
+TSP = API / "node_modules/.bin/tsp"
+GENERATOR = API / ".venv/bin/openapi-generator-cli"
+JDK4PY = API / ".venv/bin/jdk4py"
 OPENAPI = Path("api/openapi.json")
 SDK = Path("frontend/generated")
 BACKEND = Path("backend/generated")
@@ -17,12 +20,7 @@ BACKEND = Path("backend/generated")
 def generate(target: str, spec: Path, output: Path, *options: str) -> None:
     subprocess.run(
         [
-            "uvx",
-            "--python",
-            sys.executable,
-            "--from",
-            "openapi-generator-cli[jdk4py]==7.17.0",
-            "openapi-generator-cli",
+            GENERATOR,
             "generate",
             "-g",
             target,
@@ -36,14 +34,27 @@ def generate(target: str, spec: Path, output: Path, *options: str) -> None:
     )
 
 
+def check_tools() -> None:
+    for tool in (TSP, GENERATOR, JDK4PY):
+        if not tool.is_file() or not os.access(tool, os.X_OK):
+            raise SystemExit(
+                f"Cannot run {tool.relative_to(ROOT)}. Run mise run setup."
+            )
+
+    # The generator falls back to system Java if it cannot import jdk4py.
+    java = subprocess.run(
+        [JDK4PY, "java", "-version"], check=False, capture_output=True
+    )
+    if java.returncode:
+        raise SystemExit("Cannot run Java from jdk4py. Run mise run setup.")
+
+
 def generate_contract(destination: Path) -> None:
+    check_tools()
     spec = destination / OPENAPI
     subprocess.run(
         [
-            "npm",
-            "exec",
-            "--",
-            "tsp",
+            TSP,
             "compile",
             ".",
             "--option",
