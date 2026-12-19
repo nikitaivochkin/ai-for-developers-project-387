@@ -30,6 +30,7 @@ proxy = false
 [tasks.setup]
 run = [
   'uv sync --directory backend --locked --python "$(mise which python)"',
+  'uv sync --directory api --locked --python "$(mise which python)"',
   "npm ci --prefix frontend",
   "npm ci --prefix api",
   "hk install --mise",
@@ -76,7 +77,15 @@ run = [
 depends = ["lint", "format-check", "typecheck", "build", "test", "test-browser", "check-generated", "check-dockerfile"]
 
 [tasks."check-generated"]
-run = "python api/generate.py --check"
+run = '''
+set -eu
+cache=$(mktemp -d)
+trap 'rm -rf "$cache"' EXIT
+unset UV_FIND_LINKS
+export UV_OFFLINE=true UV_CACHE_DIR="$cache/uv"
+export npm_config_offline=true npm_config_cache="$cache/npm"
+python api/generate.py --check
+'''
 
 [tasks."generate-api"]
 run = "python api/generate.py"

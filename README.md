@@ -47,6 +47,10 @@ mise install
 mise run setup
 ```
 
+Для установки нужна сеть. `mise run setup` устанавливает TypeSpec в `api/node_modules`, а OpenAPI Generator и Java из `api/uv.lock` — в отдельное окружение `api/.venv`. После этого `mise run generate-api` и `mise run check-generated` работают без сети и кешей загрузок. Если локальных инструментов нет, повторите `mise run setup`.
+
+В составе `mise run check` задача `check-generated` запускает генерацию с пустыми кешами и отключает сеть для uv и npm только на время этой задачи. Для установки Chromium в других проверках может понадобиться сеть.
+
 ## Локальный запуск
 
 `mise run dev` запускает оба сервера в фоне. Откройте [стартовую страницу](http://127.0.0.1:5173) или [проверьте доступность API](http://127.0.0.1:8000/api/health). API отвечает `{"status":"ok"}`.
