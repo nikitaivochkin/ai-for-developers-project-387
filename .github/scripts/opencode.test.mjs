@@ -97,6 +97,12 @@ function fakeCLI(cwd, code) {
   writeFileSync(join(cwd, 'opencode'), `#!${process.execPath}
     const fs = require('node:fs')
     fs.appendFileSync('calls', JSON.stringify({ args: process.argv.slice(2), input: fs.readFileSync(0, 'utf8') }) + '\\n')
+    function answer(text) {
+      const messageID = 'final'
+      console.log(JSON.stringify({ type: 'step_start', part: { messageID } }))
+      console.log(JSON.stringify({ type: 'text', part: { messageID, text } }))
+      console.log(JSON.stringify({ type: 'step_finish', part: { messageID, reason: 'stop' } }))
+    }
     ${code}
   `, { mode: 0o700 })
 }
@@ -105,10 +111,14 @@ test('one call passes the request as data and posts only the final answer in the
   const request = 'объясни "$(touch BAD)"\n\' ; echo --model kimi'
   const { cwd, env, step } = runner(t, { ...issue, comment: { ...issue.comment, body: '/oc ' + request } })
   fakeCLI(cwd, `
+    console.log(JSON.stringify({ type: 'step_start', part: { messageID: '1' } }))
     console.log(JSON.stringify({ type: 'text', part: { messageID: '1', text: 'Plan' } }))
-    console.log(JSON.stringify({ type: 'tool_use', part: { output: 'private data' } }))
+    console.log(JSON.stringify({ type: 'tool_use', part: { messageID: '1', output: 'private data' } }))
+    console.log(JSON.stringify({ type: 'step_finish', part: { messageID: '1', reason: 'tool-calls' } }))
+    console.log(JSON.stringify({ type: 'step_start', part: { messageID: '2' } }))
     console.log(JSON.stringify({ type: 'text', part: { messageID: '2', text: 'Answer' } }))
     console.log(JSON.stringify({ type: 'text', part: { messageID: '2', text: '!' } }))
+    console.log(JSON.stringify({ type: 'step_finish', part: { messageID: '2', reason: 'stop' } }))
   `)
   const run = step('run')
   assert.equal(run.status, 0)
@@ -142,10 +152,36 @@ function reply(cwd, env, step) {
   return JSON.parse(readFileSync(join(cwd, 'comments'), 'utf8'))
 }
 
+test('an empty, incomplete or mismatched final step cannot publish an earlier plan', t => {
+  for (const end of [
+    [],
+    [{ type: 'step_finish', part: { messageID: '2', reason: 'stop' } }],
+    [{ type: 'text', part: { messageID: '2', text: 'Partial' } }],
+    [{ type: 'text', part: { messageID: '2', text: 'Partial' } },
+      { type: 'step_finish', part: { messageID: '2', reason: 'length' } }],
+    [{ type: 'text', part: { messageID: '2', text: 'Partial' } },
+      { type: 'step_finish', part: { messageID: '3', reason: 'stop' } }],
+  ]) {
+    const { cwd, step } = runner(t)
+    const events = [
+      { type: 'step_start', part: { messageID: '1' } },
+      { type: 'text', part: { messageID: '1', text: 'Plan' } },
+      { type: 'tool_use', part: { messageID: '1', tool: 'read' } },
+      { type: 'step_finish', part: { messageID: '1', reason: 'tool-calls' } },
+      { type: 'step_start', part: { messageID: '2' } },
+      ...end,
+    ]
+    fakeCLI(cwd, `for (const event of ${JSON.stringify(events)}) console.log(JSON.stringify(event))`)
+    assert.equal(step('run').status, 1)
+    assert.equal(existsSync(join(cwd, 'opencode-answer')), false)
+  }
+})
+
 test('on model failure a partial response and provider errors stay private', t => {
   const { cwd, env, step } = runner(t)
   fakeCLI(cwd, `
     console.error('provider: private data')
+    console.log(JSON.stringify({ type: 'step_start', part: { messageID: '1' } }))
     console.log(JSON.stringify({ type: 'text', part: { messageID: '1', text: 'Partial response' } }))
     console.log(JSON.stringify({ type: 'error', error: { message: 'provider: private data' } }))
     process.exitCode = 1
@@ -165,7 +201,7 @@ test('retry events abort the CLI before a second provider call', t => {
   const { cwd, step } = runner(t)
   fakeCLI(cwd, `
     console.log(JSON.stringify({ type: 'retry', attempt: 1, error: { message: 'provider' } }))
-    setTimeout(() => console.log(JSON.stringify({ type: 'text', part: { text: 'Retried' } })), 500)
+    setTimeout(() => answer('Retried'), 500)
   `)
   assert.equal(step('run').status, 1)
 })
@@ -173,7 +209,7 @@ test('retry events abort the CLI before a second provider call', t => {
 test('the deadline terminates a stalled session instead of accepting a late answer', async t => {
   const { cwd, env } = runner(t)
   fakeCLI(cwd, `
-    setTimeout(() => console.log(JSON.stringify({ type: 'text', part: { text: 'Too late' } })), 1500)
+    setTimeout(() => answer('Too late'), 1500)
   `)
   await assert.rejects(runOpenCode({ number: 42, model }, 'hello', { cwd, env, timeout: 500 }))
   JSON.parse(readFileSync(join(cwd, 'calls'), 'utf8'))
@@ -183,7 +219,7 @@ test('an answer containing the model credential cannot be published', t => {
   const { cwd, env, step } = runner(t)
   env.OPENCODE_API_KEY = 'fixture-value'
   fakeCLI(cwd, `
-    console.log(JSON.stringify({ type: 'text', part: { messageID: '1', text: process.env.OPENCODE_API_KEY } }))
+    answer(process.env.OPENCODE_API_KEY)
   `)
   const result = step('run')
   assert.equal(result.status, 1)
@@ -204,7 +240,7 @@ test('the next command includes earlier owner decisions and the current answer, 
     { ...event.comment, id: 124, body: 'Лишнее согласование' },
   ]]))
   fakeCLI(cwd, `
-    console.log(JSON.stringify({ type: 'text', part: { text: 'Черновик' } }))
+    answer('Черновик')
   `)
   assert.equal(step('run').status, 0)
   const prompt = JSON.parse(readFileSync(join(cwd, 'calls'))).args.at(-1)
@@ -232,7 +268,7 @@ test('only a separate owner command resumes a long discussion across pages', t =
     if (index !== -1) {
       fs.writeFileSync('attachment', JSON.stringify({ path, content: fs.readFileSync(path, 'utf8') }))
     }
-    console.log(JSON.stringify({ type: 'text', part: { text: 'Готово' } }))
+    answer('Готово')
   `)
   for (const comment of [first, second]) {
     writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({ ...issue, comment }))
@@ -262,7 +298,7 @@ test('an explicit request to publish uses the Actions token for Issues and never
   fakeCLI(cwd, `
     const { GH_TOKEN, AGENT_GITHUB_TOKEN } = process.env
     fs.writeFileSync('credentials', JSON.stringify({ GH_TOKEN, AGENT_GITHUB_TOKEN }))
-    console.log(JSON.stringify({ type: 'text', part: { text: 'Готово' } }))
+    answer('Готово')
   `)
   assert.equal(step('run').status, 0)
   assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'credentials'))), { GH_TOKEN: 'actions-token' })
@@ -280,7 +316,7 @@ test('only the first flag selects Kimi for this command, including in the actual
       const body = name + ' ' + prefix + request
       assert.deepEqual(parseCommand(body), { model: expected, request })
       const { cwd, step } = runner(t, { ...issue, comment: { ...issue.comment, body } })
-      fakeCLI(cwd, "console.log(JSON.stringify({ type: 'text', part: { text: 'Done' } }))")
+      fakeCLI(cwd, "answer('Done')")
       assert.equal(step('run').status, 0)
       const { args } = JSON.parse(readFileSync(join(cwd, 'calls'), 'utf8'))
       assert.equal(args[args.indexOf('--model') + 1], expected)
@@ -303,7 +339,7 @@ const after = {
   monthly: { ...before.monthly, percent: 51 },
 }
 
-function measuredRun(t, responses, code = "console.log(JSON.stringify({ type: 'text', part: { text: 'Done' } }))") {
+function measuredRun(t, responses, code = "answer('Done')") {
   const { cwd, env } = runner(t)
   fakeCLI(cwd, code)
   env.OPENCODE_API_KEY = 'fixture-key'
@@ -331,7 +367,7 @@ function measuredRun(t, responses, code = "console.log(JSON.stringify({ type: 't
 
 test('Actions reports Go usage around the CLI call for all three limits', async t => {
   const { run, requests, summary } = measuredRun(t, [Response.json({ usage: before }), Response.json({ usage: after })])
-  assert.equal(await run(), 'Done')
+  assert.equal((await run()).answer, 'Done')
   const usage = { url: 'https://opencode.ai/inference/go/v1/usage', method: 'GET', auth: 'Bearer fixture-key' }
   assert.deepEqual(requests, [{ ...usage, called: false }, { ...usage, called: true }])
   const report = summary()
@@ -364,7 +400,7 @@ test('a quota reset suppresses only the affected delta', async t => {
   const { run, summary } = measuredRun(t, [
     Response.json({ usage: before }), Response.json({ usage: { ...after, rolling } }),
   ])
-  assert.equal(await run(), 'Done')
+  assert.equal((await run()).answer, 'Done')
   assert.match(summary(), /5 часов.*30%.*0%.*смена окна.*2026-11-21T20:00:00.000Z/)
   assert.doesNotMatch(summary(), /-30/)
   assert.match(summary(), /Месяц.*1 п\. п\./)
@@ -375,7 +411,7 @@ test('unavailable usage before and after a call preserves the answer and exposes
     new Response('private access error', { status: 403 }),
     new Error('private connection error'),
   ])
-  assert.equal(await run(), 'Done')
+  assert.equal((await run()).answer, 'Done')
   assert.equal(calls().length, 1)
   assert.equal(requests.length, 2)
   assert.match(summary(), /5 часов.*недоступно.*недоступно/)
@@ -391,7 +427,7 @@ test('invalid meters are omitted from the public summary without hiding valid re
       monthly: { ...after.monthly, percent: 110 },
     } }),
   ])
-  assert.equal(await run(), 'Done')
+  assert.equal((await run()).answer, 'Done')
   assert.match(summary(), /5 часов.*30%.*недоступно.*2026-11-21T15:00:00.000Z/)
   assert.match(summary(), /Неделя.*100%.*недоступно/)
   assert.match(summary(), /Месяц.*50%.*недоступно/)
@@ -402,7 +438,7 @@ test('a missing meter does not mask the agent result or the other limits', async
   const { run, summary } = measuredRun(t, [
     Response.json({ usage: { ...before, rolling: null } }), Response.json({ usage: after }),
   ])
-  assert.equal(await run(), 'Done')
+  assert.equal((await run()).answer, 'Done')
   assert.match(summary(), /5 часов.*недоступно.*34%.*—/)
   assert.match(summary(), /Месяц.*50%.*51%.*1 п\. п\./)
 })
@@ -412,7 +448,7 @@ test('failure to write the summary preserves the answer and warns without exposi
   env.GITHUB_STEP_SUMMARY = cwd
   const warnings = []
   t.mock.method(console, 'warn', warning => warnings.push(warning))
-  assert.equal(await run(), 'Done')
+  assert.equal((await run()).answer, 'Done')
   assert.match(warnings.join(''), /Go Usage/)
   assert.doesNotMatch(warnings.join(''), /fixture-key|EISDIR/)
 })

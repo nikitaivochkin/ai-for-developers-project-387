@@ -3,7 +3,7 @@ import { appendFileSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promptFor } from './prompt.mjs'
-import { createPullRequest, pushChanges, stagedPatch, targetFor } from './branches.mjs'
+import { commitChanges, createPullRequest, stagedPatch, targetFor } from './branches.mjs'
 import { withUsage } from './go-usage.mjs'
 
 export function parseCommand(body) {
@@ -31,13 +31,14 @@ export function runOpenCode(task, prompt, options) {
 
 async function runCLI(task, prompt, options) {
   // A single Linux argument is limited to 128 KiB even when ARG_MAX is larger.
-  if (Buffer.byteLength(prompt) < 128 * 1024) return launch(task, [prompt], options)
+  if (Buffer.byteLength(prompt) < 128 * 1024) return { answer: await launch(task, [prompt], options) }
 
   const name = `.opencode-${crypto.randomUUID()}.txt`
   const path = join(options.cwd ?? process.cwd(), name)
   writeFileSync(path, prompt, { flag: 'wx', mode: 0o600 })
   try {
-    return await launch(task, ['--file', name, 'Выполни запрос владельца из приложенного файла.'], options)
+    const answer = await launch(task, ['--file', name, 'Выполни запрос владельца из приложенного файла.'], options)
+    return { answer, attachment: name }
   } finally {
     unlinkSync(path)
   }
@@ -59,6 +60,7 @@ function launch(task, message, { cwd, env = process.env, timeout = 420_000 }) {
   return new Promise((resolve, reject) => {
     let answer = ''
     let messageID
+    let finished = false
     // CLI and its private server belong to a separate process group on the Linux runner.
     const stop = () => {
       reject(new Error('OpenCode aborted'))
@@ -74,17 +76,22 @@ function launch(task, message, { cwd, env = process.env, timeout = 420_000 }) {
       try {
         const { type, part } = JSON.parse(line)
         if (type === 'error' || type === 'retry') return stop()
-        if (type !== 'text') return
-        if (part.messageID !== messageID) answer = ''
-        messageID = part.messageID
-        answer += part.text
+        if (type === 'step_start') {
+          messageID = part.messageID
+          answer = ''
+          finished = false
+        } else if (type === 'text' || type === 'step_finish') {
+          if (!messageID || part.messageID !== messageID || finished) return stop()
+          if (type === 'text') answer += part.text
+          else finished = part.reason === 'stop'
+        }
       } catch {
         stop()
       }
     })
     child.on('close', code => {
       clearTimeout(deadline)
-      if (code !== 0 || !answer.trim()) reject(new Error('OpenCode failed'))
+      if (code !== 0 || !finished || !answer.trim()) reject(new Error('OpenCode failed'))
       else resolve(answer.trim())
     })
   })
@@ -120,6 +127,12 @@ async function main(mode, cwd) {
     appendFileSync(env.GITHUB_OUTPUT, `number=${task.number}\n`)
     return
   }
+  if (mode === 'prepare') {
+    const target = { branch: env.BRANCH, sha: env.BASE_SHA }
+    const sha = commitChanges(task, target, cwd, event.comment.created_at, mode)
+    appendFileSync(env.GITHUB_OUTPUT, `sha=${sha}\n`)
+    return
+  }
   if (mode === 'target' || mode === 'verify' || mode === 'push') {
     const target = await targetFor(task)
     if (!target) throw new Error('Invalid target')
@@ -128,7 +141,7 @@ async function main(mode, cwd) {
     } else if (env.BASE_SHA !== target.sha || env.BRANCH !== target.branch) {
       throw new Error('Target changed')
     } else if (mode === 'push') {
-      pushChanges(task, target, cwd, join(env.RUNNER_TEMP, 'edits', 'changes.patch'))
+      commitChanges(task, target, cwd, event.comment.created_at, mode)
     }
     return
   }
@@ -139,8 +152,10 @@ async function main(mode, cwd) {
   const file = join(env.RUNNER_TEMP, 'opencode-answer')
   if (mode === 'run') {
     const prompt = await promptFor(task, event)
-    const answer = await runOpenCode(task, prompt, { cwd })
-    const patch = cwd && stagedPatch(cwd)
+    const { answer: result, attachment } = await runOpenCode(task, prompt, { cwd })
+    const answer = result.replace(/(?:^|\r?\n)OPENCODE_PUBLISH$/, '').trimEnd()
+    if (!answer) throw new Error('Missing answer')
+    const patch = answer !== result && cwd ? stagedPatch(cwd, attachment) : null
     if ([env.OPENCODE_API_KEY, env.GH_TOKEN].some(value => value && (answer.includes(value) || patch?.includes(value)))) {
       throw new Error('Unsafe answer')
     }
@@ -151,8 +166,11 @@ async function main(mode, cwd) {
     writeFileSync(file, answer, { flag: 'wx', mode: 0o600 })
   } else if (mode === 'reply') {
     const url = `https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
+    const failure = env.CHECK_OUTCOME === 'failure'
+      ? 'Проверка изменений не прошла. Ветка не отправлена.'
+      : 'OpenCode не смог выполнить запрос.'
     const body = env.AGENT_OUTCOME !== 'success'
-      ? `OpenCode не смог выполнить запрос. [Запуск Actions](${url})`
+      ? `${failure} [Запуск Actions](${url})`
       : env.ANSWER
         ? Buffer.from(env.ANSWER, 'base64').toString() + (env.PR_URL ? `\n\n${env.PR_URL}` : '')
         : readFileSync(file, 'utf8')

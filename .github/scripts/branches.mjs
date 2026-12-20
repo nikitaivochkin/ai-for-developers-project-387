@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process'
+import { join } from 'node:path'
 
-export function stagedPatch(cwd) {
+export function stagedPatch(cwd, attachment) {
   // A broad git add could capture the temporary --file attachment before cleanup.
   return execFileSync('git', [
-    'diff', '--cached', '--no-ext-diff', '--no-textconv', '--', '.', ':(exclude,top).opencode-*.txt',
+    'diff', '--cached', '--no-ext-diff', '--no-textconv', '--', '.',
+    ...(attachment ? [`:(exclude,top,literal)${attachment}`] : []),
   ], { cwd, stdio: 'pipe' })
 }
 
@@ -41,17 +43,25 @@ export async function targetFor(task) {
   return { branch: head.ref, sha: head.sha }
 }
 
-export function pushChanges(task, target, cwd, patch) {
+export function commitChanges(task, target, cwd, date, mode) {
+  if (!date) throw new Error('Missing comment date')
+  const patch = join(process.env.RUNNER_TEMP, 'edits', 'changes.patch')
   const name = 'opencode-agent'
   const email = 'opencode-agent@users.noreply.github.com'
   const env = {
     ...process.env, GIT_AUTHOR_NAME: name, GIT_COMMITTER_NAME: name,
     GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_EMAIL: email,
+    GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date,
   }
   const git = (...args) => execFileSync('git', args, { cwd, env, stdio: 'pipe', encoding: 'utf8' }).trim()
   if (git('rev-parse', 'HEAD') !== target.sha) throw new Error('Unexpected checkout')
-  git('apply', '--cached', patch)
-  git('commit', '-m', `chore: применить изменения по запросу владельца (#${task.number})`)
+  // Only the read-only check runner needs the patched files in its working tree.
+  git('apply', mode === 'prepare' ? '--index' : '--cached', patch)
+  const number = target.branch.match(/^opencode\/issue-([1-9]\d*)-\d+$/)?.[1] ?? task.number
+  git('commit', '-m', `chore: применить изменения по запросу владельца (#${number})`)
+  const sha = git('rev-parse', 'HEAD')
+  if (mode === 'prepare') return sha
+  if (mode !== 'push' || sha !== process.env.CHECKED_SHA) throw new Error('Unchecked commit')
   // Compare-and-swap: refuse even a deletion or a new branch appearing after verification.
   const ref = `refs/heads/${target.branch}`
   const expected = task.pr ? target.sha : ''
