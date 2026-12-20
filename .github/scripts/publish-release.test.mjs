@@ -24,11 +24,12 @@ const changelog = `# Changelog\n\n${notes}\n\n## [1.2.2](https://example.org/old
 const ref = 'refs/tags/v1.2.3'
 const tag = { ref, object: { type: 'commit', sha: a } }
 const release = { tag_name: 'v1.2.3', name: 'v1.2.3', body: notes, draft: false, prerelease: false }
+const publishedRelease = { ...release, published_at: '2026-12-20T12:30:00Z' }
 
 function run(t, {
   sha = a, pulls = [pull], nextPulls, env = {}, manifest = { '.': '1.2.3' },
-  history = changelog, settings = config, tags = [], releases = [], nextReleases, fail,
-  actualTag = tag, published = release,
+  history = changelog, settings = config, tags = [], releases = [], nextReleases, fail, failStatus = 503,
+  actualTag = tag, annotation, published = publishedRelease, finalLabels,
 } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'publish-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
@@ -40,15 +41,16 @@ function run(t, {
       if (!url.startsWith(base) || headers.Authorization !== 'Bearer test-token') throw Error('Bad request')
       const path = url.slice(base.length)
       appendFileSync('calls', JSON.stringify({ method, path, body: body && JSON.parse(body) }) + '\\n')
-      if (path === ${JSON.stringify(fail)}) return new Response('', { status: 503 })
+      if (path === ${JSON.stringify(fail)}) return new Response('', { status: ${failStatus} })
       if (path === 'git/refs' && method === 'POST') return Response.json(${JSON.stringify(tag)}, { status: 201 })
+      if (path === 'git/tags/${b}') return Response.json(${JSON.stringify(annotation)})
       if (path === 'git/ref/tags/v1.2.3') return Response.json(${JSON.stringify(actualTag)})
       if (path === 'releases' && method === 'POST') return Response.json(${JSON.stringify(published)}, { status: 201 })
       if (path === 'issues/12/labels' && method === 'POST') {
         return Response.json([{ name: 'autorelease: pending' }, { name: 'autorelease: tagged' }])
       }
       if (path === 'issues/12/labels/autorelease%3A%20pending' && method === 'DELETE') {
-        return Response.json([{ name: 'autorelease: tagged' }])
+        return Response.json(${JSON.stringify(finalLabels ?? [{ name: 'autorelease: tagged' }])})
       }
       if (path === 'git/matching-refs/tags/v1.2.3') return Response.json(${JSON.stringify(tags)})
       const pages = ${JSON.stringify({
@@ -201,4 +203,86 @@ test('a failed or unconfirmed release cannot change labels', t => {
     assert.equal(result.status, 1)
     assert.deepEqual(result.writes, [createTag, createRelease])
   }
+})
+
+test('a retry publishes the release without recreating a matching tag', t => {
+  const result = run(t, { tags: [tag] })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(result.writes, [createRelease, ...labelWrites])
+})
+
+test('a release already published on a later page only needs the pending label transition', t => {
+  const result = run(t, { tags: [tag], nextReleases: [publishedRelease] })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(result.writes, labelWrites)
+})
+
+const tagged = { ...pull, labels: [{ name: 'autorelease: tagged' }] }
+
+test('tagged releases require verification and never authorize a write', t => {
+  const pulls = [tagged]
+  const result = run(t, { pulls, tags: [tag], releases: [publishedRelease] })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /Verified v1\.2\.3/)
+  assert.deepEqual(result.writes, [])
+  blocked(t, { pulls }, /tag/i)
+  blocked(t, { pulls, tags: [tag] }, /release/i)
+  blocked(t, { pulls, tags: [tag], releases: [{ ...publishedRelease, name: 'other' }] }, /release/i)
+  blocked(t, { pulls: [{ ...pull, labels: [...pull.labels, ...tagged.labels] }] }, /labels/i)
+})
+
+test('an annotated tag must resolve to the verified commit', t => {
+  const annotated = { ref, object: { type: 'tag', sha: b } }
+  const annotation = { sha: b, tag: 'v1.2.3', object: { type: 'commit', sha: a } }
+  const options = { tags: [annotated], actualTag: annotated, annotation }
+  const result = run(t, options)
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(result.writes, [createRelease, ...labelWrites])
+  blocked(t, { ...options, fail: `git/tags/${b}` }, /HTTP 503/)
+  blocked(t, { ...options, annotation: { ...annotation, object: { type: 'commit', sha: b } } }, /tag/i)
+  blocked(t, { ...options, annotation: { ...annotation, sha: a } }, /tag/i)
+})
+
+test('a conflicting or unpublished release cannot be modified or marked tagged', t => {
+  for (const change of [
+    { name: 'v1.2.4' }, { tag_name: 'v1.2.4' }, { body: 'other notes' }, { prerelease: true }, { draft: true }, { published_at: null },
+  ]) {
+    blocked(t, { tags: [tag], releases: [{ ...publishedRelease, ...change }] }, /release/i)
+  }
+  blocked(t, { tags: [tag], releases: [publishedRelease, publishedRelease] }, /release/i)
+  blocked(t, { releases: [publishedRelease] }, /release/i)
+})
+
+test('a creation conflict stops the attempt, as does a failed lookup on a later page', t => {
+  for (const fail of ['git/refs', 'releases']) {
+    const result = run(t, { fail, failStatus: 422 })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /HTTP 422/)
+    assert.match(result.stdout, new RegExp(a))
+    assert.match(result.stdout, /v1\.2\.3/)
+    assert.deepEqual(result.writes, fail === 'git/refs' ? [createTag] : [createTag, createRelease])
+  }
+  blocked(t, { nextReleases: [publishedRelease], fail: 'releases?per_page=100&page=2' }, /HTTP 503/)
+})
+
+test('a retry preserves unrelated labels and checks the final release status', t => {
+  const unrelated = { name: 'documentation' }
+  const pulls = [{ ...pull, labels: [...pull.labels, unrelated] }]
+  const options = { pulls, tags: [tag], releases: [publishedRelease] }
+  const result = run(t, { ...options, finalLabels: [...tagged.labels, unrelated] })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(result.writes, labelWrites)
+  for (const finalLabels of [[unrelated], [...pull.labels, ...tagged.labels, unrelated]]) {
+    const unconfirmed = run(t, { ...options, finalLabels })
+    assert.equal(unconfirmed.status, 1)
+    assert.match(unconfirmed.stderr, /labels/i)
+    assert.deepEqual(unconfirmed.writes, labelWrites)
+  }
+})
+
+test('ambiguous tag data and a changed tag on retry both block publication', t => {
+  const other = { ref, object: { type: 'commit', sha: b } }
+  blocked(t, { tags: [tag, other] }, /tag/i)
+  blocked(t, { tags: [tag], actualTag: other }, /tag/i)
+  blocked(t, { tags: [other], actualTag: other }, /tag/i)
 })

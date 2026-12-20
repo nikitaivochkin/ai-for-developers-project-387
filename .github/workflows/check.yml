@@ -31,6 +31,10 @@ jobs:
 
   publish:
     needs: check
+    concurrency:
+      group: publish-${{ github.sha }}
+      queue: max
+      cancel-in-progress: false
     if: needs.check.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
