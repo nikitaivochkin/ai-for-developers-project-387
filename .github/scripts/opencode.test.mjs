@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -268,4 +268,151 @@ test('an explicit request to publish uses the Actions token for Issues and never
   assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'credentials'))), { GH_TOKEN: 'actions-token' })
   const { args } = JSON.parse(readFileSync(join(cwd, 'calls')))
   assert.doesNotMatch(JSON.stringify(args), /private-pat|actions-token/)
+})
+
+test('only the first flag selects Kimi for this command, including in the actual CLI arguments', t => {
+  for (const name of ['/oc', '/opencode']) {
+    for (const [prefix, expected] of [
+      ['--kimi\n', 'opencode-go/kimi-k3.1-pro'],
+      ['', model],
+    ]) {
+      const request = 'Расскажи про --kimi\nи Kimi'
+      const body = name + ' ' + prefix + request
+      assert.deepEqual(parseCommand(body), { model: expected, request })
+      const { cwd, step } = runner(t, { ...issue, comment: { ...issue.comment, body } })
+      fakeCLI(cwd, "console.log(JSON.stringify({ type: 'text', part: { text: 'Done' } }))")
+      assert.equal(step('run').status, 0)
+      const { args } = JSON.parse(readFileSync(join(cwd, 'calls'), 'utf8'))
+      assert.equal(args[args.indexOf('--model') + 1], expected)
+    }
+    for (const invalid of ['--kimi  ', '--kimi --foo text', '--kimi --kimi text', '--kimix text']) {
+      assert.equal(parseCommand(name + ' ' + invalid), null)
+    }
+  }
+})
+
+// Example meters from https://opencode.ai/v2/docs/console/go/#usage
+const before = {
+  rolling: { status: 'ok', percent: 30, resetsAt: '2026-11-21T15:00:00.000Z' },
+  weekly: { status: 'rate-limited', percent: 100, resetsAt: '2026-11-23T00:00:00.000Z' },
+  monthly: { status: 'ok', percent: 50, resetsAt: '2026-12-01T00:00:00.000Z' },
+}
+const after = {
+  ...before,
+  rolling: { ...before.rolling, percent: 34 },
+  monthly: { ...before.monthly, percent: 51 },
+}
+
+function measuredRun(t, responses, code = "console.log(JSON.stringify({ type: 'text', part: { text: 'Done' } }))") {
+  const { cwd, env } = runner(t)
+  fakeCLI(cwd, code)
+  env.OPENCODE_API_KEY = 'fixture-key'
+  env.GITHUB_STEP_SUMMARY = join(cwd, 'summary.md')
+  writeFileSync(env.GITHUB_STEP_SUMMARY, '')
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const request = new Request(url, options)
+    requests.push({
+      url: request.url, method: request.method, auth: request.headers.get('authorization'),
+      called: existsSync(join(cwd, 'calls')),
+    })
+    const response = responses.shift()
+    if (response instanceof Error) throw response
+    return response
+  })
+  return {
+    run: timeout => runOpenCode({ number: 42, model: 'opencode-go/kimi-k3.1-pro' }, 'hello', { cwd, env, timeout }),
+    requests,
+    env, cwd,
+    summary: () => readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'),
+    calls: () => readFileSync(join(cwd, 'calls'), 'utf8').trim().split('\n'),
+  }
+}
+
+test('Actions reports Go usage around the CLI call for all three limits', async t => {
+  const { run, requests, summary } = measuredRun(t, [Response.json({ usage: before }), Response.json({ usage: after })])
+  assert.equal(await run(), 'Done')
+  const usage = { url: 'https://opencode.ai/inference/go/v1/usage', method: 'GET', auth: 'Bearer fixture-key' }
+  assert.deepEqual(requests, [{ ...usage, called: false }, { ...usage, called: true }])
+  const report = summary()
+  assert.match(report, /opencode-go\/kimi-k3\.1-pro/)
+  assert.match(report, /5 часов.*30%.*34%.*4 п\. п\..*2026-11-21T15:00:00.000Z/)
+  assert.match(report, /Неделя.*100%.*100%.*0 п\. п\..*2026-11-23T00:00:00.000Z/)
+  assert.match(report, /Месяц.*50%.*51%.*1 п\. п\..*2026-12-01T00:00:00.000Z/)
+  assert.match(report, /целые проценты.*подписк.*параллельн/i)
+  assert.doesNotMatch(report, /fixture-key/)
+})
+
+for (const [failure, code] of [
+  ['provider error', "console.log(JSON.stringify({ type: 'error', error: { message: 'private' } }))"],
+  ['timeout', 'setTimeout(() => process.exit(1), 5000)'],
+]) {
+  test('usage is reported after ' + failure + ' without a retry or fallback', async t => {
+    const { run, requests, summary, calls } = measuredRun(t, [
+      Response.json({ usage: before }), Response.json({ usage: after }),
+    ], code)
+    await assert.rejects(run(500), /OpenCode aborted/)
+    assert.deepEqual(requests.map(request => request.called), [false, true])
+    assert.equal(calls().length, 1)
+    assert.match(summary(), /5 часов.*30%.*34%/)
+    assert.doesNotMatch(summary(), /private|fixture-key/)
+  })
+}
+
+test('a quota reset suppresses only the affected delta', async t => {
+  const rolling = { status: 'ok', percent: 0, resetsAt: '2026-11-21T20:00:00.000Z' }
+  const { run, summary } = measuredRun(t, [
+    Response.json({ usage: before }), Response.json({ usage: { ...after, rolling } }),
+  ])
+  assert.equal(await run(), 'Done')
+  assert.match(summary(), /5 часов.*30%.*0%.*смена окна.*2026-11-21T20:00:00.000Z/)
+  assert.doesNotMatch(summary(), /-30/)
+  assert.match(summary(), /Месяц.*1 п\. п\./)
+})
+
+test('unavailable usage before and after a call preserves the answer and exposes no raw data', async t => {
+  const { run, summary, calls, requests } = measuredRun(t, [
+    new Response('private access error', { status: 403 }),
+    new Error('private connection error'),
+  ])
+  assert.equal(await run(), 'Done')
+  assert.equal(calls().length, 1)
+  assert.equal(requests.length, 2)
+  assert.match(summary(), /5 часов.*недоступно.*недоступно/)
+  assert.doesNotMatch(summary(), /private|fixture-key/)
+})
+
+test('invalid meters are omitted from the public summary without hiding valid readings', async t => {
+  const { run, summary } = measuredRun(t, [
+    Response.json({ usage: before }),
+    Response.json({ usage: {
+      rolling: { ...after.rolling, percent: 'private' },
+      weekly: { ...after.weekly, resetsAt: 'private' },
+      monthly: { ...after.monthly, percent: 110 },
+    } }),
+  ])
+  assert.equal(await run(), 'Done')
+  assert.match(summary(), /5 часов.*30%.*недоступно.*2026-11-21T15:00:00.000Z/)
+  assert.match(summary(), /Неделя.*100%.*недоступно/)
+  assert.match(summary(), /Месяц.*50%.*недоступно/)
+  assert.doesNotMatch(summary(), /private|110%|NaN/)
+})
+
+test('a missing meter does not mask the agent result or the other limits', async t => {
+  const { run, summary } = measuredRun(t, [
+    Response.json({ usage: { ...before, rolling: null } }), Response.json({ usage: after }),
+  ])
+  assert.equal(await run(), 'Done')
+  assert.match(summary(), /5 часов.*недоступно.*34%.*—/)
+  assert.match(summary(), /Месяц.*50%.*51%.*1 п\. п\./)
+})
+
+test('failure to write the summary preserves the answer and warns without exposing raw errors', async t => {
+  const { run, env, cwd } = measuredRun(t, [Response.json({ usage: before }), Response.json({ usage: after })])
+  env.GITHUB_STEP_SUMMARY = cwd
+  const warnings = []
+  t.mock.method(console, 'warn', warning => warnings.push(warning))
+  assert.equal(await run(), 'Done')
+  assert.match(warnings.join(''), /Go Usage/)
+  assert.doesNotMatch(warnings.join(''), /fixture-key|EISDIR/)
 })

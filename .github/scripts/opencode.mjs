@@ -3,11 +3,14 @@ import { appendFileSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promptFor } from './prompt.mjs'
+import { withUsage } from './go-usage.mjs'
 
 export function parseCommand(body) {
-  const request = body?.match(/^\/(?:oc|opencode)\s+([\s\S]+)/)?.[1].trim()
+  const command = body?.match(/^\/(?:oc|opencode)\s+(--kimi\s+)?([\s\S]*)/)
+  const request = command?.[2].trim()
   if (!request || /^-\S/.test(request)) return null
-  return { model: 'opencode-go/deepseek-v4.1-flash', request }
+  const model = command[1] ? 'opencode-go/kimi-k3.1-pro' : 'opencode-go/deepseek-v4.1-flash'
+  return { model, request }
 }
 
 export function authorize({ action, issue, comment }, owner) {
@@ -18,7 +21,11 @@ export function authorize({ action, issue, comment }, owner) {
   return command && { number: issue.number, ...command }
 }
 
-export async function runOpenCode(task, prompt, options) {
+export function runOpenCode(task, prompt, options) {
+  return withUsage(task.model, options.env ?? process.env, () => runCLI(task, prompt, options))
+}
+
+async function runCLI(task, prompt, options) {
   // A single Linux argument is limited to 128 KiB even when ARG_MAX is larger.
   if (Buffer.byteLength(prompt) < 128 * 1024) return launch(task, [prompt], options)
 

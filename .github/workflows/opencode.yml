@@ -66,7 +66,8 @@ jobs:
           done
       - name: Run OpenCode
         id: run
-        timeout-minutes: 7
+        # The CLI stops at 7 minutes. Allow time for the final usage reading.
+        timeout-minutes: 8
         env:
           GH_TOKEN: ${{ github.token }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
