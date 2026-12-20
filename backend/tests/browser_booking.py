@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import pytest
 from conftest import LiveServer
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Locator, Page, Request, Route, expect, sync_playwright
 
 
@@ -727,6 +728,55 @@ def test_open_calendar_advances_at_each_moscow_midnight(
     expect(guest.get_by_label("Email")).to_have_value("anna@example.com")
 
 
+@contextmanager
+def trace_calendar_refresh(guest: Page, first: Locator) -> Generator[None, None, None]:
+    # Defer reading responses until a failure so tracing never holds up the wake-up.
+    events: list[tuple[str, Request]] = []
+    guest.on("request", lambda request: events.append(("start", request)))
+    guest.on("requestfinished", lambda request: events.append(("finished", request)))
+    guest.on("requestfailed", lambda request: events.append(("failed", request)))
+    try:
+        yield
+    except Exception as error:
+        ids: dict[Request, int] = {}
+        for event, request in events.copy():
+            url = urlsplit(request.url)
+            if not url.path.endswith(("/booking-window", "/availability")):
+                continue
+            number = ids.setdefault(request, len(ids) + 1)
+            entry = f"#{number} {event} {url.path.split('/')[-1]}"
+            try:
+                if event == "failed":
+                    entry += f" {request.failure}"
+                elif url.path.endswith("/availability"):
+                    params = parse_qs(url.query)
+                    start = date.fromisoformat(params["firstDate"][0])
+                    end = date.fromisoformat(params["lastDate"][0])
+                    entry += f" {start}..{end}"
+                elif event == "finished":
+                    response = request.response()
+                    if response and response.ok:
+                        window = response.json()
+                        start = datetime.fromisoformat(window["firstDate"])
+                        end = datetime.fromisoformat(window["lastDate"])
+                        entry += f" {start.isoformat()}..{end.isoformat()}"
+            except (PlaywrightError, KeyError, ValueError, TypeError):
+                entry += " (dates unavailable)"
+            error.add_note(entry)
+        try:
+            state = first.evaluate_all(
+                """buttons => buttons.map(b => ({
+                    disabled: b.disabled,
+                    pressed: b.getAttribute("aria-pressed"),
+                    availability: b.getAttribute("aria-description")
+                }))"""
+            )
+            error.add_note(f"28 марта: {state}")
+        except PlaywrightError:
+            error.add_note("28 марта: unavailable")
+        raise
+
+
 @pytest.mark.parametrize("wake_up", [False, True], ids=["active", "return-from-sleep"])
 def test_midnight_refreshes_selection_from_previously_opened_month(
     frontend_url: str, live_server: LiveServer, wake_up: bool
@@ -734,9 +784,11 @@ def test_midnight_refreshes_selection_from_previously_opened_month(
     before_midnight = datetime.fromisoformat("2026-03-27T23:59:00+03:00")
     live_server.set_now(before_midnight.isoformat())
     create_meeting_type(live_server, "intro", 30)
-    with sync_playwright() as playwright:
+    with sync_playwright() as playwright, ExitStack() as stack:
         browser = playwright.chromium.launch()
         guest = browser.new_page()
+        first = guest.get_by_role("button", name="28 марта", exact=True)
+        stack.enter_context(trace_calendar_refresh(guest, first))
         guest.clock.install(time=before_midnight)
         guest.goto(frontend_url + "/booking")
         guest.get_by_role("button", name="intro", exact=True).click()
@@ -756,9 +808,7 @@ def test_midnight_refreshes_selection_from_previously_opened_month(
             guest.evaluate("window.dispatchEvent(new Event('visibilitychange'))")
         else:
             guest.clock.fast_forward(61_000)
-        expect(
-            guest.get_by_role("button", name="28 марта", exact=True)
-        ).to_be_disabled()
+        expect(first).to_be_disabled()
         expect(
             guest.get_by_text("Это время уже занято. Выберите другой интервал.")
         ).to_be_visible()
