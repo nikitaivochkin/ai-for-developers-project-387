@@ -24,6 +24,7 @@ export function BookingPage() {
     calendar,
     grid,
     availability,
+    days,
     day,
     emptyMessage,
     previousMonth,
@@ -37,11 +38,10 @@ export function BookingPage() {
     calendar.isSuccess &&
     calendar.fetchStatus === "idle" &&
     availability.isSuccess &&
+    days &&
     availability.fetchStatus === "idle"
   ) {
-    setDate(
-      availability.data.find((cell) => cell.slots.some((item) => item.available))?.date ?? "",
-    );
+    setDate(days.find((cell) => cell.slots.some((item) => item.available))?.date ?? "");
   }
 
   const { refetch: refreshWindow } = calendar;
@@ -177,7 +177,7 @@ export function BookingPage() {
           {meeting && (
             <BookingResult meeting={meeting} freeSlots={freeSlots} onBookAgain={bookAgain} />
           )}
-          {!meeting && grid && availability.data && selectedType && (
+          {!meeting && grid && days && selectedType && (
             <div
               className={
                 showContacts
@@ -208,7 +208,7 @@ export function BookingPage() {
                   emptyMessage={availabilityUnknown ? undefined : emptyMessage}
                   onPreviousMonth={previousMonth}
                   onNextMonth={nextMonth}
-                  days={availability.data}
+                  days={days}
                   day={day}
                   slot={slot}
                   pending={confirmation.isPending}
