@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.6.0](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.5.2...v0.6.0) (2026-12-20)
+
+
+### Features
+
+* **ci:** выбирать модель OpenCode и показывать расход Go в Actions ([#9](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/9)) ([25ff079](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/25ff079b67de9e58a654a3a6bdfd684da904bdf3))
+* **ci:** запускать OpenCode по команде владельца в issue ([#6](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/6)) ([95f49a7](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/95f49a7d3c73b260e34a5c5005b927b6992884da))
+* **ci:** передавать OpenCode решения владельца и скиллы проекта ([#7](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/7)) ([91aa017](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/91aa01740477532668e3a3d1ae4f34096193e170))
+* **ci:** подключить OpenCode к обсуждениям в GitHub ([#5](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/5)) ([7b82ed3](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/7b82ed375ebd412d026c18435cf5cfba2c0d6264))
+* **ci:** публиковать изменения OpenCode в проверенную ветку PR ([#8](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/8)) ([e066aaa](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/e066aaa7e42df5c1875b2aade456e6b6449289d8))
+
+
+### Bug Fixes
+
+* **ci:** проверять готовность ответа и коммит OpenCode перед отправкой ([#5](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/5)) ([888bbb7](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/888bbb7ca1686140b41a5981391999cc535a197c))
+
 ## [0.5.2](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.5.1...v0.5.2) (2026-12-19)
 
 
