@@ -3,6 +3,7 @@ import { appendFileSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promptFor } from './prompt.mjs'
+import { createPullRequest, pushChanges, stagedPatch, targetFor } from './branches.mjs'
 import { withUsage } from './go-usage.mjs'
 
 export function parseCommand(body) {
@@ -13,12 +14,15 @@ export function parseCommand(body) {
   return { model, request }
 }
 
-export function authorize({ action, issue, comment }, owner) {
-  if (action !== 'created' || !Number.isSafeInteger(issue?.number) || issue.pull_request ||
+export function authorize({ action, issue, pull_request, comment }, owner, repository) {
+  const number = (issue ?? pull_request)?.number
+  const pr = Boolean(issue?.pull_request || pull_request)
+  if (action !== 'created' || !Number.isSafeInteger(number) || (pr && !repository) ||
       comment?.user?.type !== 'User' || comment.user.login !== owner) return null
 
+  if (pull_request && (pull_request.head?.repo?.full_name !== repository || !pull_request.head.ref)) return null
   const command = parseCommand(comment.body)
-  return command && { number: issue.number, ...command }
+  return command && { number, ...command, ...(pr && { pr, reviewBranch: pull_request?.head.ref }) }
 }
 
 export function runOpenCode(task, prompt, options) {
@@ -47,7 +51,10 @@ function launch(task, message, { cwd, env = process.env, timeout = 420_000 }) {
   ]
   const child = spawn('opencode', args, {
     cwd, detached: true, stdio: ['ignore', 'pipe', 'ignore'],
-    env: { PATH, HOME, GH_TOKEN, OPENCODE_API_KEY, OPENCODE_CONFIG_CONTENT },
+    env: {
+      PATH, HOME, GH_TOKEN, OPENCODE_API_KEY, OPENCODE_CONFIG_CONTENT,
+      OPENCODE_CONFIG: env.OPENCODE_CONFIG, OPENCODE_CONFIG_PROJECT_DISABLE: '1',
+    },
   })
   return new Promise((resolve, reject) => {
     let answer = ''
@@ -83,9 +90,13 @@ function launch(task, message, { cwd, env = process.env, timeout = 420_000 }) {
   })
 }
 
-async function publish(number, body) {
+async function publish(number, event, body) {
   const { GITHUB_REPOSITORY, GH_TOKEN } = process.env
-  const url = `https://api.github.com/repos/${GITHUB_REPOSITORY}/issues/${number}/comments`
+  const root = event.comment.in_reply_to_id ?? event.comment.id
+  const path = event.pull_request
+    ? `pulls/${number}/comments/${root}/replies`
+    : `issues/${number}/comments`
+  const url = `https://api.github.com/repos/${GITHUB_REPOSITORY}/${path}`
   const response = await fetch(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${GH_TOKEN}`, 'Content-Type': 'application/json' },
@@ -98,28 +109,54 @@ async function main(mode, cwd) {
   const env = process.env
   const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'))
   const owner = env.GITHUB_REPOSITORY_OWNER
-  const task = env.GITHUB_EVENT_NAME === 'issue_comment' &&
-    env.GITHUB_TRIGGERING_ACTOR === owner && authorize(event, owner)
+  const expectedEvent = event.pull_request ? 'pull_request_review_comment' : 'issue_comment'
+  const task = env.GITHUB_EVENT_NAME === expectedEvent &&
+    env.GITHUB_TRIGGERING_ACTOR === owner && authorize(event, owner, env.GITHUB_REPOSITORY)
 
-  if (!task) return
+  if (!task && mode === 'authorize') return
+  if (!task) throw new Error('Invalid task')
   if (mode === 'authorize') {
+    if (task.pr && !await targetFor(task)) return
     appendFileSync(env.GITHUB_OUTPUT, `number=${task.number}\n`)
+    return
+  }
+  if (mode === 'target' || mode === 'verify' || mode === 'push') {
+    const target = await targetFor(task)
+    if (!target) throw new Error('Invalid target')
+    if (mode === 'target') {
+      appendFileSync(env.GITHUB_OUTPUT, `branch=${target.branch}\nsha=${target.sha}\n`)
+    } else if (env.BASE_SHA !== target.sha || env.BRANCH !== target.branch) {
+      throw new Error('Target changed')
+    } else if (mode === 'push') {
+      pushChanges(task, target, cwd, join(env.RUNNER_TEMP, 'edits', 'changes.patch'))
+    }
+    return
+  }
+  if (mode === 'create') {
+    appendFileSync(env.GITHUB_OUTPUT, `url=${createPullRequest(task)}\n`)
     return
   }
   const file = join(env.RUNNER_TEMP, 'opencode-answer')
   if (mode === 'run') {
     const prompt = await promptFor(task, event)
     const answer = await runOpenCode(task, prompt, { cwd })
-    if ([env.OPENCODE_API_KEY, env.GH_TOKEN].some(value => value && answer.includes(value))) {
+    const patch = cwd && stagedPatch(cwd)
+    if ([env.OPENCODE_API_KEY, env.GH_TOKEN].some(value => value && (answer.includes(value) || patch?.includes(value)))) {
       throw new Error('Unsafe answer')
+    }
+    if (patch?.length) {
+      writeFileSync(join(env.RUNNER_TEMP, 'changes.patch'), patch, { flag: 'wx', mode: 0o600 })
+      appendFileSync(env.GITHUB_OUTPUT, `changed=true\nanswer=${Buffer.from(answer).toString('base64')}\n`)
     }
     writeFileSync(file, answer, { flag: 'wx', mode: 0o600 })
   } else if (mode === 'reply') {
     const url = `https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
     const body = env.AGENT_OUTCOME !== 'success'
       ? `OpenCode не смог выполнить запрос. [Запуск Actions](${url})`
-      : readFileSync(file, 'utf8')
-    await publish(task.number, body)
+      : env.ANSWER
+        ? Buffer.from(env.ANSWER, 'base64').toString() + (env.PR_URL ? `\n\n${env.PR_URL}` : '')
+        : readFileSync(file, 'utf8')
+    await publish(task.number, event, body)
   }
 }
 

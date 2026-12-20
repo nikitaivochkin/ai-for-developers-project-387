@@ -1,0 +1,143 @@
+name: OpenCode session
+
+on:
+  workflow_call:
+    secrets:
+      OPENCODE_API_KEY:
+        required: true
+      AGENT_GITHUB_TOKEN:
+        required: true
+
+permissions: {}
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    outputs:
+      branch: ${{ steps.target.outputs.branch }}
+      sha: ${{ steps.target.outputs.sha }}
+      changed: ${{ steps.run.outputs.changed }}
+      answer: ${{ steps.run.outputs.answer }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/master
+          path: control
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Resolve the live branch after waiting in the queue
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node control/.github/scripts/opencode.mjs target
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.target.outputs.sha }}
+          path: work
+          persist-credentials: false
+      - name: Install OpenCode
+        timeout-minutes: 2
+        run: npm install --global @opencode/cli@2.5.1
+      - name: Install Matt Pocock skills v1.3.2
+        timeout-minutes: 2
+        run: |
+          npx --yes skills@1.11.0 add 'mattpocock/skills#d1478fcb140db0b93c0c8df17bcfd311844749d0' --skill '*' --agent opencode --global --yes
+          for id in to-spec to-tickets implement-spec; do
+            test -s "$HOME/.agents/skills/$id/SKILL.md"
+          done
+      - name: Recheck source before granting the model credential
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ steps.target.outputs.sha }}
+          BRANCH: ${{ steps.target.outputs.branch }}
+        run: node control/.github/scripts/opencode.mjs verify
+      - name: Run OpenCode
+        id: run
+        # The CLI stops at 7 minutes. Allow time for the final usage reading.
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG: ${{ github.workspace }}/control/opencode.json
+          OPENCODE_CONFIG_CONTENT: >-
+            {"permissions":[{"action":"question","resource":"*","effect":"deny"}],
+             "plugins":["file://${{ github.workspace }}/control/.github/scripts/no-retry"]}
+        run: node control/.github/scripts/opencode.mjs run work
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.run.outputs.changed == 'true'
+        with:
+          name: edits-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/changes.patch
+          if-no-files-found: error
+          retention-days: 1
+      - name: Reply when there is nothing to publish or preparation failed
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && (failure() || steps.run.outputs.changed != 'true') }}
+        env:
+          AGENT_OUTCOME: ${{ job.status }}
+          GH_TOKEN: ${{ github.token }}
+        run: node control/.github/scripts/opencode.mjs reply
+
+  publish:
+    needs: agent
+    if: needs.agent.outputs.changed == 'true' && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    env:
+      BASE_SHA: ${{ needs.agent.outputs.sha }}
+      BRANCH: ${{ needs.agent.outputs.branch }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/master
+          path: control
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: edits-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/edits
+      - name: Verify source before granting push credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node control/.github/scripts/opencode.mjs verify
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.agent.outputs.sha }}
+          path: send
+          token: ${{ secrets.AGENT_GITHUB_TOKEN }}
+          persist-credentials: true
+      - name: Apply staged edits to the index and push one verified ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node control/.github/scripts/opencode.mjs push send
+      - name: Open a PR only for an issue
+        id: create
+        if: github.event_name == 'issue_comment' && !github.event.issue.pull_request
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+        run: node control/.github/scripts/opencode.mjs create
+      - name: Reply to the original discussion
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AGENT_OUTCOME: ${{ job.status }}
+          ANSWER: ${{ needs.agent.outputs.answer }}
+          PR_URL: ${{ steps.create.outputs.url }}
+        run: node control/.github/scripts/opencode.mjs reply
