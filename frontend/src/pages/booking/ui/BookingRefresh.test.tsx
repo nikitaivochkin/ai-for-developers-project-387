@@ -28,7 +28,7 @@ function grid(request: Request, dates: typeof before, taken: string[] = []) {
       ? ["10", "11"].map((hour) => ({
           startAt: date + "T" + hour + ":00:00+03:00",
           endAt: date + "T" + hour + ":30:00+03:00",
-          available: hour !== "10" || !taken.includes(date),
+          available: !taken.includes(`${date}T${hour}:00`),
         }))
       : [];
     return { date, inBookingWindow, slots };
@@ -93,7 +93,7 @@ it("blocks expired March dates before the grid arrives and ignores a late pre-mi
     http.get("*/api/booking-window", () => bookingWindow(after)),
     http.get(availability, async ({ request }) => {
       if (request.url.includes("firstDate=2026-02-23")) await newMarch.promise;
-      return grid(request, after, ["2026-03-29"]);
+      return grid(request, after, ["2026-03-29T10:00", "2026-04-08T11:00"]);
     }),
   );
   vi.setSystemTime(new Date("2026-03-28T00:00:01+03:00"));
@@ -110,8 +110,24 @@ it("blocks expired March dates before the grid arrives and ignores a late pre-mi
   expect(first.hasAttribute("disabled")).toBe(true);
   expect(second.getAttribute("aria-description")).toBe("Свободно: 1");
   screen.getByRole("button", { name: "10:00–10:30", pressed: true });
-  await guest.click(screen.getByRole("button", { name: "Следующий месяц" }));
-  expect(screen.getByRole("button", { name: "11 апреля" }).hasAttribute("disabled")).toBe(false);
+
+  // April's selected day shows the background result before navigation can trigger another GET.
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "11:00–11:30" }).hasAttribute("disabled")).toBe(true),
+  );
+  const onNavigation = signal();
+  server.use(
+    http.get(availability, async ({ request }) => {
+      await onNavigation.promise;
+      return grid(request, after);
+    }),
+  );
+  try {
+    await guest.click(screen.getByRole("button", { name: "Следующий месяц" }));
+    expect(screen.getByRole("button", { name: "11 апреля" }).hasAttribute("disabled")).toBe(false);
+  } finally {
+    onNavigation.resolve();
+  }
 });
 
 it("keeps expired dates disabled when refreshing March fails", async () => {
@@ -142,7 +158,7 @@ it("refreshes both months on same-day returns and keeps contacts when the hidden
   await guest.click(screen.getByRole("button", { name: "Изменить" }));
   const releaseOldMarch = await returnToMarchWithPendingGrid(guest);
 
-  server.use(http.get(availability, ({ request }) => grid(request, before, ["2026-03-29"])));
+  server.use(http.get(availability, ({ request }) => grid(request, before, ["2026-03-29T10:00"])));
   window.dispatchEvent(new Event("visibilitychange"));
   const second = screen.getByRole("button", { name: "29 марта" });
   try {
@@ -152,7 +168,7 @@ it("refreshes both months on same-day returns and keeps contacts when the hidden
   }
   screen.getByRole("button", { name: "10:00–10:30", pressed: true });
 
-  server.use(http.get(availability, ({ request }) => grid(request, before, ["2026-04-08"])));
+  server.use(http.get(availability, ({ request }) => grid(request, before, ["2026-04-08T10:00"])));
   window.dispatchEvent(new Event("visibilitychange"));
   await screen.findByText("Это время уже занято. Выберите другой интервал.");
   expect(screen.getByRole("button", { name: "Продолжить" }).hasAttribute("disabled")).toBe(true);
