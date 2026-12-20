@@ -17,7 +17,7 @@
 | Проверить форматирование | `mise run format-check` |
 | Проверить типы | `mise run typecheck` |
 | Собрать фронтенд | `mise run build` |
-| Запустить pytest и Vitest | `mise run test` |
+| Проверить скрипты GitHub Actions в Node.js и запустить pytest и Vitest | `mise run test` |
 | Запустить браузерные сценарии в Chromium | `mise run test-browser` |
 | Перегенерировать API из TypeSpec | `mise run generate-api` |
 | Перегенерировать Dockerfile из `mise.toml` | `mise run generate-dockerfile` |
