@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.1](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.6.0...v0.6.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **booking:** обновлять календарь при возврате во вкладку ([#19](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/19)) ([aae2bab](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/aae2baba8e01e430be8b15fa0b1f7cace2a8ddb0))
+* **booking:** обновлять открытые месяцы при возврате во вкладку ([#19](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/19)) ([c954b14](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/c954b14e66a4c7c6a243ba32512668b04444c419))
+* **ci:** безопасно возобновлять публикацию проверенного релиза ([#17](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/17)) ([d412ca7](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/d412ca7f910889d8587b51b5fbb237b758f4a4e3))
+* **ci:** повторять подготовку релизного PR при продвижении master ([#18](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/18)) ([45d2fdf](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/45d2fdf23a70d37e36ff58d5f8427963b9a9267a))
+* **ci:** публиковать релиз после проверки коммита слияния ([#16](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/16)) ([696f532](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/696f53253efd4b35f221d55750e38c941b0e71db))
+* **ci:** публиковать релиз только после проверки коммита слияния ([#15](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/15)) ([846f174](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/846f174edf282e20d63f71f2c67facea15e27840))
+* **release:** запускать подготовку следующего PR после подтверждения меток ([#15](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/15)) ([c144cff](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/c144cffbe6f9b2426f7246bd6ff76e393295c3c8))
+* **release:** проверять событие push, данные GitHub и границы заметок выпуска ([#15](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/15)) ([55ee838](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/55ee838acd66ad8ed270aa3af1ee2f52e98c5b23))
+
 ## [0.6.0](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.5.2...v0.6.0) (2026-12-20)
 
 
