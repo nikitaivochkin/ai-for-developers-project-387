@@ -27,6 +27,7 @@ const release = { tag_name: 'v1.2.3', name: 'v1.2.3', body: notes, draft: false,
 const publishedRelease = { ...release, published_at: '2026-12-20T12:30:00Z' }
 
 function run(t, {
+  master = { ref: 'refs/heads/master', object: { type: 'commit', sha: a } },
   sha = a, pulls = [pull], nextPulls, env = {}, manifest = { '.': '1.2.3' },
   history = changelog, settings = config, tags = [], releases = [], nextReleases, fail, failStatus = 503,
   actualTag = tag, annotation, published = publishedRelease, finalLabels,
@@ -34,6 +35,8 @@ function run(t, {
   const cwd = mkdtempSync(join(tmpdir(), 'publish-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   writeFileSync(join(cwd, 'calls'), '')
+  const output = join(cwd, 'output')
+  writeFileSync(output, '')
   writeFileSync(join(cwd, 'github.mjs'), `
     import { appendFileSync } from 'node:fs'
     globalThis.fetch = async (url, { method = 'GET', headers, body }) => {
@@ -42,6 +45,7 @@ function run(t, {
       const path = url.slice(base.length)
       appendFileSync('calls', JSON.stringify({ method, path, body: body && JSON.parse(body) }) + '\\n')
       if (path === ${JSON.stringify(fail)}) return new Response('', { status: ${failStatus} })
+      if (path === 'git/ref/heads/master') return Response.json(${JSON.stringify(master)})
       if (path === 'git/refs' && method === 'POST') return Response.json(${JSON.stringify(tag)}, { status: 201 })
       if (path === 'git/tags/${b}') return Response.json(${JSON.stringify(annotation)})
       if (path === 'git/ref/tags/v1.2.3') return Response.json(${JSON.stringify(actualTag)})
@@ -80,12 +84,12 @@ function run(t, {
   const script = fileURLToPath(new URL('./publish-release.mjs', import.meta.url))
   const result = spawnSync(process.execPath, ['--import', './github.mjs', script], {
     cwd, encoding: 'utf8', env: {
-      GH_TOKEN: 'test-token', GITHUB_REPOSITORY: repository, GITHUB_SHA: sha,
+      GH_TOKEN: 'test-token', GITHUB_REPOSITORY: repository, GITHUB_SHA: sha, GITHUB_OUTPUT: output,
       GITHUB_REF: 'refs/heads/master', GITHUB_EVENT_NAME: 'push', ...env,
     },
   })
   const calls = readFileSync(join(cwd, 'calls'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
-  return { ...result, calls, writes: calls.filter(call => call.method !== 'GET') }
+  return { ...result, output: readFileSync(output, 'utf8'), calls, writes: calls.filter(call => call.method !== 'GET') }
 }
 
 test('success on B cannot publish a pending release merged at A', t => {
@@ -93,6 +97,7 @@ test('success on B cannot publish a pending release merged at A', t => {
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, new RegExp(b))
   assert.deepEqual(result.writes, [])
+  assert.equal(result.output, '')
 })
 
 test('manual, branch and tag runs skip publication before contacting GitHub', t => {
@@ -175,15 +180,53 @@ const labelWrites = [
   { method: 'DELETE', path: 'issues/12/labels/autorelease%3A%20pending' },
 ]
 
-test('publishes the tag and notes from A without relying on the current master head', t => {
+for (const order of [[a, b], [b, a]]) {
+  const first = order[0] === a ? 'A' : 'B'
+  test(`when master has reached B and ${first} finishes first, only A publishes and requests preparation`, t => {
+    const master = { ref: 'refs/heads/master', object: { type: 'commit', sha: b } }
+    let pulls = [pull]
+    for (const sha of order) {
+      const result = run(t, { sha, master, pulls })
+      assert.equal(result.status, 0, result.stderr)
+      if (sha === b) {
+        assert.deepEqual(result.writes, [])
+        assert.equal(result.output, '')
+      } else {
+        assert.deepEqual(result.writes, [createTag, createRelease, ...labelWrites])
+        assert.equal(result.output, 'prepare=true\n')
+        assert.deepEqual(result.calls.slice(-2), [labelWrites[1], { method: 'GET', path: 'git/ref/heads/master' }])
+        pulls = [{ ...pull, labels: [{ name: 'autorelease: tagged' }] }]
+      }
+    }
+  })
+}
+
+test('publishes the tag and notes from A without requesting preparation when master is still A', t => {
   const result = run(t)
   assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.output, '')
   assert.match(result.stdout, /v1\.2\.3/)
   assert.deepEqual(result.writes, [createTag, createRelease, ...labelWrites])
   const start = result.calls.findIndex(call => call.path === 'git/refs')
   assert.deepEqual(result.calls.slice(start, start + 3), [
     createTag, { method: 'GET', path: 'git/ref/tags/v1.2.3' }, createRelease,
   ])
+})
+
+test('an unconfirmed master head fails after publication without requesting preparation', t => {
+  for (const options of [
+    { master: { ref: 'refs/heads/master', object: { type: 'commit', sha: 'bad' } } },
+    { master: { ref: 'refs/heads/master', object: { type: 'commit', sha: [b] } } },
+    { master: tag },
+    { fail: 'git/ref/heads/master' },
+  ]) {
+    const result = run(t, options)
+    assert.equal(result.status, 1)
+    assert.deepEqual(result.writes, [createTag, createRelease, ...labelWrites])
+    assert.equal(result.output, '')
+    assert.match(result.stderr, /master/)
+    assert.match(result.stdout, /Published v1\.2\.3/)
+  }
 })
 
 test('a wrong or unreadable new tag cannot trigger release creation', t => {
@@ -221,7 +264,9 @@ const tagged = { ...pull, labels: [{ name: 'autorelease: tagged' }] }
 
 test('tagged releases require verification and never authorize a write', t => {
   const pulls = [tagged]
-  const result = run(t, { pulls, tags: [tag], releases: [publishedRelease] })
+  const master = { ref: 'refs/heads/master', object: { type: 'commit', sha: b } }
+  const result = run(t, { pulls, tags: [tag], releases: [publishedRelease], master })
+  assert.equal(result.output, '')
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /Verified v1\.2\.3/)
   assert.deepEqual(result.writes, [])
@@ -277,6 +322,9 @@ test('a retry preserves unrelated labels and checks the final release status', t
     assert.equal(unconfirmed.status, 1)
     assert.match(unconfirmed.stderr, /labels/i)
     assert.deepEqual(unconfirmed.writes, labelWrites)
+    assert.equal(unconfirmed.output, '')
+    assert.doesNotMatch(unconfirmed.stdout, /Published/)
+    assert.deepEqual(unconfirmed.calls.at(-1), labelWrites[1])
   }
 })
 
