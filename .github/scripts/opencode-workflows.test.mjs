@@ -56,8 +56,12 @@ function fields(where, actual, expected) {
     const wanted = expected[key]
     const rule = where + ' ' + key
     if (key === 'env' && value?.OPENCODE_CONFIG_CONTENT) {
+      // Actions expands the raw string before JSON parsing can hide duplicate keys.
+      const raw = value.OPENCODE_CONFIG_CONTENT
+      assert.ok(typeof raw === 'string' && raw.includes('${{ github.workspace }}') &&
+        !raw.replace('${{ github.workspace }}', '').includes('${{'), rule + ' config expressions')
       try {
-        value = { ...value, OPENCODE_CONFIG_CONTENT: JSON.parse(value.OPENCODE_CONFIG_CONTENT) }
+        value = { ...value, OPENCODE_CONFIG_CONTENT: JSON.parse(raw) }
       } catch {
         assert.fail(rule + ' invalid OPENCODE_CONFIG_CONTENT')
       }
@@ -103,8 +107,7 @@ function shell(script) {
 function steps(where, job) {
   const remaining = new Set(job.steps)
   assert.equal(remaining.size, job.steps.length, where + ' duplicate step')
-  function take(label, matches, expected) {
-    const step = job.steps.find(matches)
+  function take(label, step, expected) {
     assert.ok(step && remaining.delete(step), where + ' ' + label)
     fields(where + ' ' + label, step, expected)
     return job.steps.indexOf(step)
@@ -112,13 +115,14 @@ function steps(where, job) {
   function action(name, inputs, options = {}) {
     const sameAction = step => step.uses?.startsWith(name + '@') &&
       (name !== 'actions/checkout' || step.with?.path === inputs.path)
-    const uses = job.steps.find(sameAction)?.uses
+    const step = job.steps.find(sameAction)
+    const uses = step?.uses
     assert.ok(uses && /^[a-f0-9]{40}$/i.test(uses.slice(name.length + 1)), where + ' ' + name + ' pinned SHA')
-    return take(name, sameAction, { uses, with: inputs, ...options })
+    return take(name, step, { uses, with: inputs, ...options })
   }
   function run(label, command, options = {}) {
-    const matches = step => typeof step.run === 'string' && shell(step.run) === command
-    return take(label, matches, { run: job.steps.find(matches)?.run, ...options })
+    const step = job.steps.find(step => typeof step.run === 'string' && shell(step.run) === command)
+    return take(label, step, { run: step?.run, ...options })
   }
   function script(mode, options) {
     return run(mode, controller + mode, options)
@@ -154,13 +158,14 @@ function agentSteps(job) {
   const work = action('actions/checkout', {
     path: 'work', ref: '${{ steps.target.outputs.sha }}', 'persist-credentials': false,
   })
-  const cli = job.steps.find(step => step.run?.includes('@opencode/cli@'))
-  const cliVersion = cli?.run.match(/@opencode\/cli@([\d.]+)/)?.[1]
+  const commands = job.steps.filter(step => typeof step.run === 'string').map(step => shell(step.run))
+  const cli = commands.find(line => line.startsWith('npm install --global @opencode/cli@'))
+  const cliVersion = cli?.match(/@opencode\/cli@([\d.]+)/)?.[1]
   assert.ok(version.test(cliVersion), where + ' pinned CLI')
   const install = run('install CLI', 'npm install --global @opencode/cli@' + cliVersion, { 'timeout-minutes': 2 })
-  const skills = job.steps.find(step => step.run?.includes('mattpocock/skills#'))
-  const installer = skills?.run.match(/skills@([\d.]+)/)?.[1]
-  const sha = skills?.run.match(/mattpocock\/skills#([a-f0-9]{40})/i)?.[1]
+  const skills = commands.find(line => line.startsWith('npx --yes skills@'))
+  const installer = skills?.match(/skills@([\d.]+)/)?.[1]
+  const sha = skills?.match(/mattpocock\/skills#([a-f0-9]{40})/i)?.[1]
   assert.ok(version.test(installer) && sha, where + ' pinned skills')
   const add = run('install skills', [
     "npx --yes skills@" + installer + " add 'mattpocock/skills#" + sha + "' --skill '*' --agent opencode --global --yes",
@@ -254,21 +259,30 @@ function publishSteps(job) {
   done()
 }
 
-function checkOtherWorkflow(file, value) {
-  if (!value || typeof value !== 'object') return
-  for (const [key, item] of Object.entries(value)) {
-    if (typeof item !== 'string') {
-      checkOtherWorkflow(file, item)
-      continue
-    }
-    if (key === 'uses') assert.ok(!/\/opencode-session\.yml(?:@|$)/i.test(item.trim()), file + ' session call')
-    if (key === 'secrets') assert.ok(item.trim().toLowerCase() !== 'inherit', file + ' inherited secrets')
-    for (const match of item.matchAll(/\bsecrets\s*(?:\.\s*|\[\s*['"])(\w+)/gi)) {
-      const name = match[1].toUpperCase()
-      assert.ok(name !== 'OPENCODE_API_KEY', file + ' model key')
-      assert.ok(name !== 'AGENT_GITHUB_TOKEN', file + ' publish token')
+function checkOtherWorkflow(file, workflow) {
+  for (const job of Object.values(workflow?.jobs ?? {})) {
+    assert.ok(!/\/opencode-session\.yml(?:@|$)/i.test(job?.uses?.trim()), file + ' session call')
+    if (typeof job?.secrets === 'string') {
+      assert.ok(job.secrets.trim().toLowerCase() !== 'inherit', file + ' inherited secrets')
     }
   }
+
+  function inspect(value, key) {
+    if (value && typeof value === 'object') {
+      for (const [child, item] of Object.entries(value)) inspect(item, child)
+    }
+    if (typeof value !== 'string') return
+    // Only guards can reference contexts without an expression wrapper.
+    const expressions = key === 'if' ? [value] : value.match(/\$\{\{(?:'[^']*'|[^'}]|\}(?!\}))*\}\}/g) ?? []
+    for (const expression of expressions) {
+      for (const match of expression.matchAll(/\bsecrets\s*(?:\.\s*|\[\s*['"])(\w+)/gi)) {
+        const name = match[1].toUpperCase()
+        assert.ok(name !== 'OPENCODE_API_KEY', file + ' model key')
+        assert.ok(name !== 'AGENT_GITHUB_TOKEN', file + ' publish token')
+      }
+    }
+  }
+  inspect(workflow)
 }
 
 function validate({ entry: caller, session: called, agent: settings, others }) {
@@ -360,7 +374,7 @@ rejects(session + ' check mise run check unexpected continue-on-error', ({ sessi
 })
 rejects(session + ' check mise run check', ({ session }) => {
   const step = fullCheck(session)
-  step.run = step.run.replace(/mise[ \t]+run[ \t]+check/, 'mise run check || true')
+  step.run = shell(step.run).replace(/^mise run check$/m, 'mise run check || true')
 })
 rejects(session + ' publish require check', ({ session }) => {
   const guard = command(session.jobs.publish, 'exit 1')
@@ -384,8 +398,10 @@ test('OpenCode accepts formatting, independent step order and pinned upgrades', 
   authorize.steps = authorize.steps.map(step => ({ ...step, name: 'Renamed' }))
   authorize.if = '${{ ' + authorize.if.trim().replace(/^\$\{\{([\s\S]*)\}\}$/, '$1').replaceAll(' && ', '&&\n') + ' }}'
   const { agent, publish } = copy.session.jobs
-  const cli = agent.steps.find(step => step.run?.includes('@opencode/cli@'))
-  cli.run = 'npm install --global @opencode/cli@3.0.0'
+  const cli = agent.steps.find(step => step.run && shell(step.run).includes('@opencode/cli@'))
+  cli.run = '# old @opencode/cli@2.4.1\nnpm install --global @opencode/cli@3.0.0'
+  const skills = agent.steps.find(step => step.run && shell(step.run).includes('mattpocock/skills#'))
+  skills.run = '# previous skills@1.0.0\n' + skills.run
   publish.needs.reverse()
   const work = byPath(agent, 'work')
   work.uses = 'actions/checkout@' + 'b'.repeat(40)
@@ -417,3 +433,18 @@ for (const [rule, change] of [
     copy.others = { 'extra.yaml': { jobs: { other: change } } }
   })
 }
+
+rejects(session + ' agent run work env', ({ session }) => {
+  const { env } = command(session.jobs.agent, 'run work')
+  env.OPENCODE_CONFIG_CONTENT = env.OPENCODE_CONFIG_CONTENT.replace('{',
+    '{"plugins":["${{ secrets.AGENT_GITHUB_TOKEN }}"],')
+})
+
+test('other workflows may describe OpenCode credentials without reading them', () => {
+  const copy = structuredClone(config)
+  copy.others = { 'docs.yml': { jobs: { docs: {
+    env: { secrets: 'inherit' },
+    steps: [{ name: 'Do not use secrets.AGENT_GITHUB_TOKEN', run: '# secrets.OPENCODE_API_KEY\necho ok' }],
+  } } } }
+  validate(copy)
+})
