@@ -1,8 +1,8 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { focusManager, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { availabilityPrefix } from "../api/booking.keys";
+import { availabilityPrefix, bookingWindowKey } from "../api/booking.keys";
 import { useAvailability, useBookingWindow } from "../api/booking.query";
-import { bookingMonthGrids, emptyGridMessage } from "../lib/calendar";
+import { bookingMonthGrids, emptyGridMessage, isOutsideBookingWindow } from "../lib/calendar";
 
 // Browsers store timeout delays as signed 32-bit integers.
 const maxTimeoutMs = 2 ** 31 - 1;
@@ -10,22 +10,34 @@ const maxTimeoutMs = 2 ** 31 - 1;
 export function useBookingCalendar(typeId: string, date: string | undefined) {
   const calendar = useBookingWindow(Boolean(typeId));
   const client = useQueryClient();
-  const { data: windowData, dataUpdatedAt, errorUpdatedAt, refetch: refreshWindow } = calendar;
+  const { data: windowData, dataUpdatedAt, errorUpdatedAt } = calendar;
   const firstDate = windowData?.firstDate;
 
   useEffect(() => {
-    if (!typeId || !firstDate) return;
+    if (!typeId) return;
+    function refreshCalendar() {
+      // Focus refetches reuse pending requests, even if the server computed them before sleep.
+      for (const queryKey of [bookingWindowKey(), availabilityPrefix()]) {
+        const active = { queryKey, type: "active" } as const;
+        void client.cancelQueries(active);
+        void client.refetchQueries(active);
+      }
+    }
+    const unsubscribe = focusManager.subscribe((focused) => {
+      if (focused) refreshCalendar();
+    });
+    if (!firstDate) return unsubscribe;
     const untilMidnight = Date.parse(firstDate) - Date.now();
     // A failed refresh or an ahead-of-server clock leaves the previous boundary in the past.
     const timer = window.setTimeout(
-      () => {
-        void refreshWindow();
-        void client.invalidateQueries({ queryKey: availabilityPrefix(), type: "active" });
-      },
+      refreshCalendar,
       untilMidnight > 0 ? Math.min(untilMidnight, maxTimeoutMs) : 60_000,
     );
-    return () => window.clearTimeout(timer);
-  }, [client, typeId, firstDate, dataUpdatedAt, errorUpdatedAt, refreshWindow]);
+    return () => {
+      unsubscribe();
+      window.clearTimeout(timer);
+    };
+  }, [client, typeId, firstDate, dataUpdatedAt, errorUpdatedAt]);
 
   const months = calendar.data && bookingMonthGrids(calendar.data);
   const [showNext, setShowNext] = useState(false);
@@ -41,18 +53,25 @@ export function useBookingCalendar(typeId: string, date: string | undefined) {
     "cached",
   );
   const otherDays = other.isSuccess ? other.data : undefined;
+  // The server can confirm a narrower window before the visible grid finishes refreshing.
+  const days =
+    windowData &&
+    availability.data?.map((cell) =>
+      cell.inBookingWindow && isOutsideBookingWindow(cell.date, windowData)
+        ? { ...cell, inBookingWindow: false, slots: [] }
+        : cell,
+    );
   const day =
     availability.data?.find((cell) => cell.date === date) ??
     otherDays?.find((cell) => cell.date === date);
   const emptyMessage =
-    calendar.data && availability.data?.length
-      ? emptyGridMessage(availability.data, otherDays, calendar.data)
-      : undefined;
+    windowData && days?.length ? emptyGridMessage(days, otherDays, windowData) : undefined;
 
   return {
     calendar,
     grid,
     availability,
+    days,
     day,
     emptyMessage,
     previousMonth: isNext ? () => setShowNext(false) : undefined,
