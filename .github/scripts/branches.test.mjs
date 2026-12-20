@@ -331,17 +331,47 @@ test('a broad git add excludes only the actual attachment and preserves similar 
   assert.doesNotMatch(patch, /discussion/)
 })
 
-test('credentials in staged changes stop publication before writing a patch or answer', t => {
-  const { cwd, env, step } = checkout(t, issue)
-  env.OPENCODE_API_KEY = 'fake-model-key'
+test('a marker in the middle of an answer cannot publish staged files', t => {
+  const { cwd, step, git } = checkout(t, issue)
+  writeFileSync(join(cwd, 'work', 'README.md'), 'waiting')
+  git('-C', 'work', 'add', 'README.md')
   writeFileSync(join(cwd, 'opencode'), `#!${process.execPath}
-    require('node:fs').writeFileSync('README.md', process.env.OPENCODE_API_KEY)
-    require('node:child_process').execFileSync('git', ['add', '--', 'README.md'])
-    ${finalAnswer('Ready\nOPENCODE_PUBLISH')}
+    ${finalAnswer('Draft\nOPENCODE_PUBLISH\nPlease confirm')}
   `, { mode: 0o700 })
   const result = step('run', 'work')
-  assert.equal(result.status, 1)
+  assert.equal(result.status, 0)
   assert.equal(result.output, '')
-  assert.doesNotMatch(result.stdout + result.stderr, /fake-model-key/)
   assert.equal(existsSync(join(cwd, 'changes.patch')), false)
 })
+
+for (const credential of ['OPENCODE_API_KEY', 'GH_TOKEN']) {
+  for (const location of ['answer', 'patch']) {
+    test(credential + ' in the ' + location + ' stops publication without disclosing it', t => {
+      const { cwd, env, step, git } = checkout(t, issue)
+      env.OPENCODE_API_KEY = 'fake-model-key'
+      const answer = location === 'answer' ? env[credential] : 'Ready'
+      const contents = location === 'patch' ? env[credential] : 'updated'
+      writeFileSync(join(cwd, 'work', 'README.md'), contents)
+      git('-C', 'work', 'add', 'README.md')
+      writeFileSync(join(cwd, 'opencode'), `#!${process.execPath}
+        ${finalAnswer(answer + '\nOPENCODE_PUBLISH')}
+      `, { mode: 0o700 })
+
+      const result = step('run', 'work')
+      assert.equal(result.status, 1)
+      assert.equal(result.output, '')
+      assert.doesNotMatch(result.stdout + result.stderr, /fake-model-key|actions-token/)
+      for (const file of ['changes.patch', 'opencode-answer', 'replies']) {
+        assert.equal(existsSync(join(cwd, file)), false)
+      }
+
+      env.AGENT_OUTCOME = 'failure'
+      const reply = step('reply')
+      assert.equal(reply.status, 0)
+      assert.equal(reply.output, '')
+      const comment = readFileSync(join(cwd, 'replies'), 'utf8')
+      assert.match(comment, /actions\/runs\/481/)
+      assert.doesNotMatch(reply.stdout + reply.stderr + comment, /fake-model-key|actions-token/)
+    })
+  }
+}

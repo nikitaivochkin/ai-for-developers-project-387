@@ -33,6 +33,7 @@ run = [
   'uv sync --directory api --locked --python "$(mise which python)"',
   "npm ci --prefix frontend",
   "npm ci --prefix api",
+  "npm ci --prefix .github/scripts --ignore-scripts",
   "hk install --mise",
 ]
 

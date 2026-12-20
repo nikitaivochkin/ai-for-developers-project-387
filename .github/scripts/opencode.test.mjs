@@ -206,12 +206,19 @@ test('retry events abort the CLI before a second provider call', t => {
   assert.equal(step('run').status, 1)
 })
 
-test('the deadline terminates a stalled session instead of accepting a late answer', async t => {
+test('the seven-minute deadline terminates a stalled session instead of accepting a late answer', async t => {
   const { cwd, env } = runner(t)
+  const schedule = setTimeout
+  let deadline
+  t.mock.method(globalThis, 'setTimeout', (stop, delay) => {
+    deadline = delay
+    return schedule(stop, 500)
+  })
   fakeCLI(cwd, `
     setTimeout(() => answer('Too late'), 1500)
   `)
-  await assert.rejects(runOpenCode({ number: 42, model }, 'hello', { cwd, env, timeout: 500 }))
+  await assert.rejects(runOpenCode({ number: 42, model }, 'hello', { cwd, env }))
+  assert.equal(deadline, 7 * 60_000)
   JSON.parse(readFileSync(join(cwd, 'calls'), 'utf8'))
 })
 
