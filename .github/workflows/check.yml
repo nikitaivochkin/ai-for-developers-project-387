@@ -37,6 +37,8 @@ jobs:
       contents: write
       pull-requests: read
       issues: write
+    outputs:
+      prepare: ${{ steps.publish.outputs.prepare }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,6 +49,19 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Publish verified release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/publish-release.mjs
+
+  prepare:
+    needs: publish
+    if: needs.publish.outputs.prepare == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Prepare the next release PR on current master
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run release-please.yml --repo "$GITHUB_REPOSITORY" --ref master

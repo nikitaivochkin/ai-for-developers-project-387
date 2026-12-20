@@ -1,3 +1,5 @@
+import { appendFileSync } from 'node:fs'
+
 const { GITHUB_REPOSITORY: repository, GITHUB_SHA: sha, GH_TOKEN } = process.env
 
 async function request(path, { method = 'GET', body, status = 200, accept = 'application/vnd.github+json' } = {}) {
@@ -104,7 +106,16 @@ async function publish() {
     throw Error('Missing autorelease: tagged')
   }
   await request(`${labels}/${encodeURIComponent('autorelease: pending')}`, { method: 'DELETE' })
-  return `Published ${release.tag_name}`
+  console.log(`Published ${release.tag_name}`)
+
+  const master = await (await request('git/ref/heads/master')).json()
+  if (master?.ref !== 'refs/heads/master' || master.object?.type !== 'commit' ||
+      typeof master.object.sha !== 'string' || !/^[a-f0-9]{40}$/.test(master.object.sha)) {
+    throw Error('Invalid master head')
+  }
+  if (master.object.sha === sha) return 'No new commits on master'
+  appendFileSync(process.env.GITHUB_OUTPUT, 'prepare=true\n')
+  return `Prepare next release PR: master is now at ${master.object.sha}`
 }
 
 console.log('Checked commit:', sha)
