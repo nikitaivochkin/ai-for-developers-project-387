@@ -1,0 +1,175 @@
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { authorize, parseCommand, runOpenCode } from './opencode.mjs'
+
+const model = 'opencode-go/deepseek-v4.1-flash'
+
+test('both command names accept multiline requests without changing the model', () => {
+  assert.deepEqual(parseCommand('/oc explain this issue'), { model, request: 'explain this issue' })
+  assert.deepEqual(parseCommand('/opencode\nПервая строка\nKimi --kimi'), {
+    model, request: 'Первая строка\nKimi --kimi',
+  })
+})
+
+test('quotes, similar words, empty requests and unknown flags do not start a session', () => {
+  for (const body of [
+    '> /oc hello', 'Quote: /oc hello', ' /oc hello', '/octopus', '/oc', '/oc  \n',
+    '/opencode123 текст', '/oc --unknown text', '/opencode -f', '/oc --kimi',
+  ]) {
+    assert.equal(parseCommand(body), null, body)
+  }
+})
+
+const owner = 'octocat'
+const issue = {
+  action: 'created',
+  issue: { number: 42, title: 'Example', body: 'Switch to --kimi' },
+  comment: { user: { type: 'User', login: owner }, body: '/oc explain' },
+}
+
+test('only a new command from the human owner gets an issue number for the queue', () => {
+  assert.deepEqual(authorize(issue, owner), { number: 42, model, request: 'explain' })
+  for (const event of [
+    { ...issue, action: 'edited' },
+    { ...issue, action: 'deleted' },
+    { ...issue, issue: { number: 42, pull_request: {} } },
+    { ...issue, comment: { ...issue.comment, user: { type: 'Bot', login: owner } } },
+    { ...issue, comment: { ...issue.comment, user: { type: 'User', login: 'stranger' } } },
+    { ...issue, comment: { ...issue.comment, body: 'OK' } },
+  ]) {
+    assert.equal(authorize(event, owner), null)
+  }
+})
+
+function runner(t, event = issue) {
+  const cwd = mkdtempSync(join(tmpdir(), 'opencode-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const env = {
+    PATH: cwd,
+    GITHUB_EVENT_PATH: join(cwd, 'event.json'),
+    GITHUB_EVENT_NAME: 'issue_comment',
+    GITHUB_REPOSITORY_OWNER: owner,
+    GITHUB_REPOSITORY: 'octocat/calendar',
+    GITHUB_TRIGGERING_ACTOR: owner,
+    GITHUB_OUTPUT: join(cwd, 'output'),
+    RUNNER_TEMP: cwd,
+    AGENT_OUTCOME: 'success',
+  }
+  writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify(event))
+  writeFileSync(env.GITHUB_OUTPUT, '')
+  const script = fileURLToPath(new URL('./opencode.mjs', import.meta.url))
+  const step = mode => spawnSync(process.execPath, [script, mode], { env, cwd, encoding: 'utf8' })
+  return { cwd, env, step }
+}
+
+test('admission outputs only the queue number and blocks reruns by other users', t => {
+  const { env, step } = runner(t)
+  env.GITHUB_TRIGGERING_ACTOR = 'stranger'
+  assert.equal(step('authorize').status, 0)
+  assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), '')
+  env.GITHUB_TRIGGERING_ACTOR = owner
+  assert.equal(step('authorize').status, 0)
+  assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), 'number=42\n')
+})
+
+function fakeCLI(cwd, code) {
+  writeFileSync(join(cwd, 'opencode'), `#!${process.execPath}
+    const fs = require('node:fs')
+    fs.appendFileSync('calls', JSON.stringify({ args: process.argv.slice(2), input: fs.readFileSync(0, 'utf8') }) + '\\n')
+    ${code}
+  `, { mode: 0o700 })
+}
+
+test('one call passes the request as data and posts only the final answer in the same issue', t => {
+  const request = 'объясни "$(touch BAD)"\n\' ; echo --model kimi'
+  const { cwd, env, step } = runner(t, { ...issue, comment: { ...issue.comment, body: '/oc ' + request } })
+  fakeCLI(cwd, `
+    console.log(JSON.stringify({ type: 'text', part: { messageID: '1', text: 'Plan' } }))
+    console.log(JSON.stringify({ type: 'tool_use', part: { output: 'private data' } }))
+    console.log(JSON.stringify({ type: 'text', part: { messageID: '2', text: 'Answer' } }))
+    console.log(JSON.stringify({ type: 'text', part: { messageID: '2', text: '!' } }))
+  `)
+  const run = step('run')
+  assert.equal(run.status, 0)
+  assert.equal(run.stdout + run.stderr, '')
+  const { args, input } = JSON.parse(readFileSync(join(cwd, 'calls'), 'utf8'))
+  assert.equal(input, '')
+  assert.equal(args[0], 'run')
+  for (const flag of ['--standalone', '--archived', '--auto']) assert.ok(args.includes(flag))
+  assert.equal(args[args.indexOf('--model') + 1], model)
+  assert.ok(args.at(-1).includes(request))
+  assert.ok(args.at(-1).includes(issue.issue.body))
+  assert.deepEqual(reply(cwd, env, step), {
+    url: 'https://api.github.com/repos/octocat/calendar/issues/42/comments',
+    method: 'POST', body: { body: 'Answer!' },
+  })
+})
+
+function reply(cwd, env, step) {
+  const mock = join(cwd, 'github.mjs')
+  writeFileSync(mock, `
+    import { appendFileSync } from 'node:fs'
+    globalThis.fetch = async (url, options) => {
+      appendFileSync('comments', JSON.stringify({ url, method: options.method, body: JSON.parse(options.body) }))
+      return new Response('', { status: 201 })
+    }
+  `)
+  env.NODE_OPTIONS = '--import=' + mock
+  const result = step('reply')
+  assert.equal(result.status, 0)
+  assert.equal(result.stdout + result.stderr, '')
+  return JSON.parse(readFileSync(join(cwd, 'comments'), 'utf8'))
+}
+
+test('on model failure a partial response and provider errors stay private', t => {
+  const { cwd, env, step } = runner(t)
+  fakeCLI(cwd, `
+    console.error('provider: private data')
+    console.log(JSON.stringify({ type: 'text', part: { messageID: '1', text: 'Partial response' } }))
+    console.log(JSON.stringify({ type: 'error', error: { message: 'provider: private data' } }))
+    process.exitCode = 1
+  `)
+  const result = step('run')
+  assert.equal(result.status, 1)
+  assert.doesNotMatch(result.stderr + result.stdout, /provider|Partial|private/)
+  JSON.parse(readFileSync(join(cwd, 'calls'), 'utf8'))
+  env.GITHUB_RUN_ID = '456'
+  env.AGENT_OUTCOME = 'failure'
+  const { body } = reply(cwd, env, step)
+  assert.ok(body.body.includes('https://github.com/octocat/calendar/actions/runs/456'))
+  assert.doesNotMatch(body.body, /provider|Partial|private/)
+})
+
+test('retry events abort the CLI before a second provider call', t => {
+  const { cwd, step } = runner(t)
+  fakeCLI(cwd, `
+    console.log(JSON.stringify({ type: 'retry', attempt: 1, error: { message: 'provider' } }))
+    setTimeout(() => console.log(JSON.stringify({ type: 'text', part: { text: 'Retried' } })), 500)
+  `)
+  assert.equal(step('run').status, 1)
+})
+
+test('the deadline terminates a stalled session instead of accepting a late answer', async t => {
+  const { cwd, env } = runner(t)
+  fakeCLI(cwd, `
+    setTimeout(() => console.log(JSON.stringify({ type: 'text', part: { text: 'Too late' } })), 1500)
+  `)
+  await assert.rejects(runOpenCode({ number: 42, model }, 'hello', { cwd, env, timeout: 500 }))
+  JSON.parse(readFileSync(join(cwd, 'calls'), 'utf8'))
+})
+
+test('an answer containing the model credential cannot be published', t => {
+  const { cwd, env, step } = runner(t)
+  env.OPENCODE_API_KEY = 'fixture-value'
+  fakeCLI(cwd, `
+    console.log(JSON.stringify({ type: 'text', part: { messageID: '1', text: process.env.OPENCODE_API_KEY } }))
+  `)
+  const result = step('run')
+  assert.equal(result.status, 1)
+  assert.doesNotMatch(result.stdout + result.stderr, /fixture-value/)
+})

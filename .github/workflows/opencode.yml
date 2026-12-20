@@ -1,0 +1,74 @@
+name: OpenCode
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  authorize:
+    if: >-
+      github.event.issue.pull_request == null &&
+      github.event.comment.user.type == 'User' &&
+      github.event.comment.user.login == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      (startsWith(github.event.comment.body, '/oc') ||
+       startsWith(github.event.comment.body, '/opencode'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      number: ${{ steps.check.outputs.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: check
+        run: node .github/scripts/opencode.mjs authorize
+
+  agent:
+    needs: authorize
+    if: needs.authorize.outputs.number != '' && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: opencode-${{ needs.authorize.outputs.number }}
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install OpenCode
+        timeout-minutes: 2
+        run: npm install --global @opencode/cli@2.5.1
+      - name: Run OpenCode
+        id: run
+        timeout-minutes: 7
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG_CONTENT: >-
+            {"permissions":[{"action":"question","resource":"*","effect":"deny"}],
+             "plugins":["file://${{ github.workspace }}/.github/scripts/no-retry"]}
+        run: node .github/scripts/opencode.mjs run
+      - name: Reply to the issue
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          AGENT_OUTCOME: ${{ steps.run.outcome }}
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/opencode.mjs reply

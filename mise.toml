@@ -63,6 +63,7 @@ run = "npm --prefix frontend run build"
 
 [tasks.test]
 run = [
+  "node --test .github/scripts/*.test.mjs",
   "uv run --directory backend --locked pytest",
   "npm --prefix frontend test",
 ]
