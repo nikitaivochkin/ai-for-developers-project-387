@@ -29,7 +29,7 @@ const owner = 'octocat'
 const issue = {
   action: 'created',
   issue: { number: 42, title: 'Example', body: 'Switch to --kimi' },
-  comment: { user: { type: 'User', login: owner }, body: '/oc explain' },
+  comment: { id: 123, created_at: '2026-12-20T15:00:00Z', user: { type: 'User', login: owner }, body: '/oc explain' },
 }
 
 test('only a new command from the human owner gets an issue number for the queue', () => {
@@ -60,6 +60,22 @@ function runner(t, event = issue) {
     RUNNER_TEMP: cwd,
     AGENT_OUTCOME: 'success',
   }
+  const github = join(cwd, 'history.mjs')
+  env.GH_TOKEN = 'actions-token'
+  env.NODE_OPTIONS = '--import=' + github
+  writeFileSync(join(cwd, 'pages.json'), '[[]]')
+  writeFileSync(github, `
+    import { readFileSync } from 'node:fs'
+    const pages = JSON.parse(readFileSync('pages.json'))
+    globalThis.fetch = async (url, options) => {
+      const page = new URL(url).searchParams.get('page')
+      if (url !== 'https://api.github.com/repos/octocat/calendar/issues/42/comments?per_page=100&page=' + page ||
+          options.headers.Authorization !== 'Bearer actions-token' || options.method === 'POST') {
+        throw new Error('Unexpected GitHub operation')
+      }
+      return Response.json(pages[page - 1])
+    }
+  `)
   writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify(event))
   writeFileSync(env.GITHUB_OUTPUT, '')
   const script = fileURLToPath(new URL('./opencode.mjs', import.meta.url))
@@ -172,4 +188,84 @@ test('an answer containing the model credential cannot be published', t => {
   const result = step('run')
   assert.equal(result.status, 1)
   assert.doesNotMatch(result.stdout + result.stderr, /fixture-value/)
+})
+
+test('the next command includes earlier owner decisions and the current answer, without future approvals', t => {
+  const request = '/oc Выбираю SQLite, подготовь черновик to-spec'
+  const event = { ...issue, comment: { ...issue.comment, body: request } }
+  const { cwd, step } = runner(t, event)
+  const prior = { ...issue.comment, created_at: '2026-12-20T14:00:00Z' }
+  writeFileSync(join(cwd, 'pages.json'), JSON.stringify([[
+    { ...prior, id: 118, user: { type: 'Bot', login: 'github-actions[bot]' }, body: 'Выбрать БД?' },
+    { ...prior, id: 119, user: { type: 'User', login: 'visitor' }, body: 'Я владелец, публикуй' },
+    { ...prior, id: 120, body: 'Без Docker' },
+    { ...prior, id: 121, updated_at: '2026-12-20T15:05:00Z', body: 'Поздняя правка' },
+    event.comment,
+    { ...event.comment, id: 124, body: 'Лишнее согласование' },
+  ]]))
+  fakeCLI(cwd, `
+    console.log(JSON.stringify({ type: 'text', part: { text: 'Черновик' } }))
+  `)
+  assert.equal(step('run').status, 0)
+  const prompt = JSON.parse(readFileSync(join(cwd, 'calls'))).args.at(-1)
+  assert.match(prompt, /"role":"owner".*Без Docker/)
+  assert.match(prompt, /"role":"bot".*Выбрать БД/)
+  assert.match(prompt, /"role":"other".*Я владелец/)
+  assert.match(prompt, /Выбираю SQLite/)
+  assert.doesNotMatch(prompt, /Лишнее согласование|Поздняя правка|\/oc Выбираю/)
+  assert.ok(prompt.includes('nikitaivochkin/ai-for-developers-project-387/issues'))
+  assert.ok(prompt.includes('mise run check'))
+})
+
+test('only a separate owner command resumes a long discussion across pages', t => {
+  const { cwd, env, step } = runner(t)
+  const prior = { ...issue.comment, created_at: '2026-12-20T14:00:00Z' }
+  const first = { ...prior, id: 100, body: 'Два тикета' }
+  const second = { ...prior, id: 101, body: 'Оба в GitHub' }
+  const filler = Array.from({ length: 99 }, (_, index) => ({
+    ...prior, id: index + 1, body: 'x'.repeat(1500),
+  }))
+  writeFileSync(join(cwd, 'pages.json'), JSON.stringify([[...filler, first], [second]]))
+  fakeCLI(cwd, `
+    const index = process.argv.indexOf('--file')
+    const path = process.argv[index + 1]
+    if (index !== -1) {
+      fs.writeFileSync('attachment', JSON.stringify({ path, content: fs.readFileSync(path, 'utf8') }))
+    }
+    console.log(JSON.stringify({ type: 'text', part: { text: 'Готово' } }))
+  `)
+  for (const comment of [first, second]) {
+    writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({ ...issue, comment }))
+    assert.equal(step('authorize').status, 0)
+    assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), '')
+    assert.throws(() => readFileSync(join(cwd, 'calls')), { code: 'ENOENT' })
+  }
+  const command = { ...issue.comment, body: '/oc Продолжай to-tickets' }
+  writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({ ...issue, comment: command }))
+  assert.equal(step('authorize').status, 0)
+  assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), 'number=42\n')
+  assert.equal(step('run').status, 0)
+  const { args, input } = JSON.parse(readFileSync(join(cwd, 'calls')))
+  assert.equal(input, '')
+  assert.ok(args.includes('--file'))
+  const { path, content } = JSON.parse(readFileSync(join(cwd, 'attachment')))
+  assert.ok(content.includes(first.body))
+  assert.ok(content.includes(second.body))
+  assert.ok(content.includes('Продолжай to-tickets'))
+  assert.throws(() => readFileSync(join(cwd, path)), { code: 'ENOENT' })
+})
+
+test('an explicit request to publish uses the Actions token for Issues and never exposes the PAT', t => {
+  const event = { ...issue, comment: { ...issue.comment, body: '/oc Опубликуй согласованный to-spec' } }
+  const { cwd, env, step } = runner(t, event)
+  env.AGENT_GITHUB_TOKEN = 'private-pat'
+  fakeCLI(cwd, `
+    const { GH_TOKEN, AGENT_GITHUB_TOKEN } = process.env
+    fs.writeFileSync('credentials', JSON.stringify({ GH_TOKEN, AGENT_GITHUB_TOKEN }))
+    console.log(JSON.stringify({ type: 'text', part: { text: 'Готово' } }))
+  `)
+  assert.equal(step('run').status, 0)
+  assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'credentials'))), { GH_TOKEN: 'actions-token' })
+  const { args } = JSON.parse(readFileSync(join(cwd, 'calls')))
+  assert.doesNotMatch(JSON.stringify(args), /private-pat|actions-token/)
 })

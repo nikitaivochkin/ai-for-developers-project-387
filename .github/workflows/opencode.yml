@@ -57,10 +57,18 @@ jobs:
       - name: Install OpenCode
         timeout-minutes: 2
         run: npm install --global @opencode/cli@2.5.1
+      - name: Install Matt Pocock skills v1.3.2
+        timeout-minutes: 2
+        run: |
+          npx --yes skills@1.11.0 add 'mattpocock/skills#d1478fcb140db0b93c0c8df17bcfd311844749d0' --skill '*' --agent opencode --global --yes
+          for id in to-spec to-tickets implement-spec; do
+            test -s "$HOME/.agents/skills/$id/SKILL.md"
+          done
       - name: Run OpenCode
         id: run
         timeout-minutes: 7
         env:
+          GH_TOKEN: ${{ github.token }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_CONFIG_CONTENT: >-
             {"permissions":[{"action":"question","resource":"*","effect":"deny"}],
