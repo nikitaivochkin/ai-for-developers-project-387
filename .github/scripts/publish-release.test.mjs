@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const repository = 'octocat/calendar'
+const repo = { full_name: repository }
+const a = 'a'.repeat(40)
+const b = 'b'.repeat(40)
+const pull = {
+  number: 12, state: 'closed', merged_at: '2026-12-20T12:00:00Z', merge_commit_sha: a,
+  user: { login: 'github-actions[bot]', type: 'Bot' },
+  head: { repo, ref: 'release-please--branches--master' }, base: { repo, ref: 'master' },
+  labels: [{ name: 'autorelease: pending' }],
+}
+
+const config = { packages: { '.': { 'release-type': 'simple', 'include-component-in-tag': false } } }
+const notes = '## [1.2.3](https://example.org/compare/v1.2.2...v1.2.3) (2026-12-20)\n\n### Features\n\n* Запись'
+const changelog = `# Changelog\n\n${notes}\n\n## [1.2.2](https://example.org/old) (2026-12-01)\n\n* Previous`
+
+const ref = 'refs/tags/v1.2.3'
+const tag = { ref, object: { type: 'commit', sha: a } }
+const release = { tag_name: 'v1.2.3', name: 'v1.2.3', body: notes, draft: false, prerelease: false }
+
+function run(t, {
+  sha = a, pulls = [pull], nextPulls, env = {}, manifest = { '.': '1.2.3' },
+  history = changelog, settings = config, tags = [], releases = [], nextReleases, fail,
+  actualTag = tag, published = release,
+} = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), 'publish-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  writeFileSync(join(cwd, 'calls'), '')
+  writeFileSync(join(cwd, 'github.mjs'), `
+    import { appendFileSync } from 'node:fs'
+    globalThis.fetch = async (url, { method = 'GET', headers, body }) => {
+      const base = 'https://api.github.com/repos/octocat/calendar/'
+      if (!url.startsWith(base) || headers.Authorization !== 'Bearer test-token') throw Error('Bad request')
+      const path = url.slice(base.length)
+      appendFileSync('calls', JSON.stringify({ method, path, body: body && JSON.parse(body) }) + '\\n')
+      if (path === ${JSON.stringify(fail)}) return new Response('', { status: 503 })
+      if (path === 'git/refs' && method === 'POST') return Response.json(${JSON.stringify(tag)}, { status: 201 })
+      if (path === 'git/ref/tags/v1.2.3') return Response.json(${JSON.stringify(actualTag)})
+      if (path === 'releases' && method === 'POST') return Response.json(${JSON.stringify(published)}, { status: 201 })
+      if (path === 'issues/12/labels' && method === 'POST') {
+        return Response.json([{ name: 'autorelease: pending' }, { name: 'autorelease: tagged' }])
+      }
+      if (path === 'issues/12/labels/autorelease%3A%20pending' && method === 'DELETE') {
+        return Response.json([{ name: 'autorelease: tagged' }])
+      }
+      if (path === 'git/matching-refs/tags/v1.2.3') return Response.json(${JSON.stringify(tags)})
+      const pages = ${JSON.stringify({
+        releases: [releases, nextReleases],
+        [`commits/${sha}/pulls`]: [pulls, nextPulls],
+      })}
+      for (const [route, [first, second]] of Object.entries(pages)) {
+        if (path === route + '?per_page=100&page=1') {
+          const headers = second ? { link: '<' + url.slice(0, -1) + '2>; rel="next"' } : {}
+          return Response.json(first, { headers })
+        }
+        if (path === route + '?per_page=100&page=2' && second) return Response.json(second)
+      }
+      const files = ${JSON.stringify({
+        'release-please-config.json': JSON.stringify(settings),
+        '.release-please-manifest.json': JSON.stringify(manifest),
+        'CHANGELOG.md': history,
+      })}
+      for (const [file, contents] of Object.entries(files)) {
+        if (path === 'contents/' + file + '?ref=${a}' && headers.Accept === 'application/vnd.github.raw+json') {
+          return new Response(contents)
+        }
+      }
+      throw Error('Unexpected request: ' + path)
+    }
+  `)
+  const script = fileURLToPath(new URL('./publish-release.mjs', import.meta.url))
+  const result = spawnSync(process.execPath, ['--import', './github.mjs', script], {
+    cwd, encoding: 'utf8', env: {
+      GH_TOKEN: 'test-token', GITHUB_REPOSITORY: repository, GITHUB_SHA: sha,
+      GITHUB_REF: 'refs/heads/master', GITHUB_EVENT_NAME: 'push', ...env,
+    },
+  })
+  const calls = readFileSync(join(cwd, 'calls'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+  return { ...result, calls, writes: calls.filter(call => call.method !== 'GET') }
+}
+
+test('success on B cannot publish a pending release merged at A', t => {
+  const result = run(t, { sha: b })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, new RegExp(b))
+  assert.deepEqual(result.writes, [])
+})
+
+test('manual, branch and tag runs skip publication before contacting GitHub', t => {
+  for (const env of [
+    { GITHUB_EVENT_NAME: 'workflow_dispatch' },
+    { GITHUB_REF: 'refs/heads/release-please--branches--master' },
+    { GITHUB_REF: 'refs/tags/master' },
+  ]) {
+    const result = run(t, { env })
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(result.calls, [])
+  }
+})
+
+test('a shortened SHA cannot authorize publication', t => {
+  const result = run(t, { sha: a.slice(0, 7) })
+  assert.equal(result.status, 1)
+  assert.deepEqual(result.calls, [])
+})
+
+test('ordinary merges and withdrawn releases do not create a tag', t => {
+  for (const pulls of [[], [{ ...pull, labels: [] }], [{ ...pull, head: { repo, ref: 'feature' }, labels: [] }]]) {
+    const result = run(t, { pulls })
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(result.writes, [])
+  }
+})
+
+function blocked(t, options, reason) {
+  const result = run(t, options)
+  assert.equal(result.status, 1, JSON.stringify(options))
+  assert.match(result.stderr, reason)
+  assert.deepEqual(result.writes, [])
+}
+
+test('pending label cannot authorize a contradictory PR', t => {
+  for (const change of [
+    { merge_commit_sha: null }, { merged_at: null }, { state: 'open' }, { user: { login: 'octocat', type: 'User' } },
+    { head: { repo, ref: 'feature' } }, { head: { ...pull.head, repo: { full_name: 'fork/calendar' } } },
+    { base: { repo, ref: 'dev' } }, { labels: null },
+  ]) blocked(t, { pulls: [{ ...pull, ...change }] }, /Invalid release PR/)
+})
+
+test('a second candidate on a later page blocks publication', t => {
+  blocked(t, { nextPulls: [{ ...pull, number: 13 }] }, /Multiple release PRs/)
+})
+
+test('release data must describe one stable root package', t => {
+  for (const manifest of [{}, { '.': '1.2.3-rc' }, { '.': '1.2.3', second: '2.0.0' }]) {
+    blocked(t, { manifest }, /Unsupported release/)
+  }
+  blocked(t, { settings: { packages: { '.': { 'release-type': 'node' } } } }, /Unsupported release/)
+  blocked(t, { settings: { ...config, 'include-v-in-tag': false } }, /Unsupported release/)
+  blocked(t, { settings: { ...config, prerelease: true } }, /Unsupported release/)
+})
+
+test('missing, empty or repeated changelog sections block tag creation', t => {
+  for (const history of ['', notes.split('\n')[0], changelog + '\n' + notes, '## [1.2.3](\n* broken']) {
+    blocked(t, { history }, /CHANGELOG/)
+  }
+})
+
+test('unknown state or a conflicting tag blocks all writes', t => {
+  for (const fail of ['git/matching-refs/tags/v1.2.3', 'releases?per_page=100&page=1']) {
+    blocked(t, { fail }, /HTTP 503/)
+  }
+  blocked(t, { tags: [{ ...tag, object: { type: 'commit', sha: b } }] }, /tag/i)
+  blocked(t, { tags: [{}] }, /reference/i)
+  blocked(t, { releases: [{}] }, /release/i)
+})
+
+test('a draft on a later releases page blocks tag creation', t => {
+  blocked(t, { nextReleases: [{ ...release, draft: true }] }, /release/i)
+})
+
+const createTag = { method: 'POST', path: 'git/refs', body: { ref, sha: a } }
+const createRelease = { method: 'POST', path: 'releases', body: { ...release, target_commitish: a } }
+const labelWrites = [
+  { method: 'POST', path: 'issues/12/labels', body: { labels: ['autorelease: tagged'] } },
+  { method: 'DELETE', path: 'issues/12/labels/autorelease%3A%20pending' },
+]
+
+test('publishes the tag and notes from A without relying on the current master head', t => {
+  const result = run(t)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /v1\.2\.3/)
+  assert.deepEqual(result.writes, [createTag, createRelease, ...labelWrites])
+  const start = result.calls.findIndex(call => call.path === 'git/refs')
+  assert.deepEqual(result.calls.slice(start, start + 3), [
+    createTag, { method: 'GET', path: 'git/ref/tags/v1.2.3' }, createRelease,
+  ])
+})
+
+test('a wrong or unreadable new tag cannot trigger release creation', t => {
+  for (const options of [
+    { actualTag: { ref, object: { type: 'commit', sha: b } } },
+    { fail: 'git/ref/tags/v1.2.3' },
+  ]) {
+    const result = run(t, options)
+    assert.equal(result.status, 1)
+    assert.deepEqual(result.writes, [createTag])
+  }
+})
+
+test('a failed or unconfirmed release cannot change labels', t => {
+  for (const options of [{ fail: 'releases' }, { published: { ...release, draft: true } }]) {
+    const result = run(t, options)
+    assert.equal(result.status, 1)
+    assert.deepEqual(result.writes, [createTag, createRelease])
+  }
+})

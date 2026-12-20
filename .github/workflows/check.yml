@@ -28,3 +28,25 @@ jobs:
           mise daemons start frontend
           trap 'mise daemons stop frontend' EXIT
           mise run test-browser
+
+  publish:
+    needs: check
+    if: needs.check.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/publish-release.mjs
