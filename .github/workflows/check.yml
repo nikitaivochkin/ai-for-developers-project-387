@@ -35,7 +35,13 @@ jobs:
       group: publish-${{ github.sha }}
       queue: max
       cancel-in-progress: false
-    if: needs.check.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: >-
+      needs.check.result == 'success' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/master' &&
+      github.event.ref == 'refs/heads/master' &&
+      github.event.after == github.sha &&
+      !github.event.deleted
     runs-on: ubuntu-latest
     permissions:
       contents: write

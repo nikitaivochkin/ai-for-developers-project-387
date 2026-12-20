@@ -22,17 +22,27 @@ async function list(path) {
   }
 }
 
+function isFullSha(value) {
+  return typeof value === 'string' && /^[a-f0-9]{40}$/.test(value)
+}
+
+function isGitHubTimestamp(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value)) return false
+  const time = Date.parse(value)
+  return Number.isFinite(time) && new Date(time).toISOString() === value.replace('Z', '.000Z')
+}
+
 function isCandidate(pr) {
   if (!Array.isArray(pr.labels) || pr.labels.some(label => typeof label?.name !== 'string')) {
     throw Error('Invalid release PR labels')
   }
   const labels = pr.labels.filter(label => ['autorelease: pending', 'autorelease: tagged'].includes(label.name))
   if (!labels.length) return false
-  if (!/^[a-f0-9]{40}$/.test(pr.merge_commit_sha)) throw Error('Invalid release PR merge SHA')
+  if (!isFullSha(pr.merge_commit_sha)) throw Error('Invalid release PR merge SHA')
   if (pr.merge_commit_sha !== sha) return false
   if (labels.length !== 1) throw Error('Conflicting release PR labels')
   if (!Number.isSafeInteger(pr.number) || pr.number <= 0 || pr.state !== 'closed' ||
-      !Number.isFinite(Date.parse(pr.merged_at)) || pr.user?.login !== 'github-actions[bot]' ||
+      !isGitHubTimestamp(pr.merged_at) || pr.user?.login !== 'github-actions[bot]' ||
       pr.user.type !== 'Bot' || pr.base?.ref !== 'master' || pr.base.repo?.full_name !== repository ||
       pr.head?.ref !== 'release-please--branches--master' || pr.head.repo?.full_name !== repository) {
     throw Error('Invalid release PR')
@@ -59,8 +69,9 @@ async function releaseData() {
   const tag = `v${version}`
   console.log('Version:', tag)
   const history = await (await file('CHANGELOG.md')).text()
-  const sections = history.split(/(?=^##\s)/m).filter(section => section.startsWith(`## [${version}](`))
-  if (sections.length !== 1 || !/^## \[[^\]]+\]\(\S+\)[^\n]*\n\s*\S/.test(sections[0])) {
+  const sections = history.split(/(?=^ {0,3}##(?:[ \t]|$))/m)
+    .filter(section => /^ {0,3}##[ \t]+\[?v?(\d+\.\d+\.\d+)(?=\]|\s|$)/.exec(section)?.[1] === version)
+  if (sections.length !== 1 || !/^ {0,3}##[ \t]+\[\d+\.\d+\.\d+\]\(\S+\)[^\n]*\n\s*\S/.test(sections[0])) {
     throw Error(`Expected one nonempty CHANGELOG section for ${tag}`)
   }
   return { tag_name: tag, name: tag, body: sections[0].trim(), draft: false, prerelease: false }
@@ -74,7 +85,7 @@ async function verifyTag(tagName, existing) {
     throw Error(`Unexpected tag change: ${tagName}`)
   }
   let target = tag.object
-  if (target?.type === 'tag' && /^[a-f0-9]{40}$/.test(target.sha)) {
+  if (target?.type === 'tag' && isFullSha(target.sha)) {
     const annotation = await (await request(`git/tags/${target.sha}`)).json()
     if (annotation.sha !== target.sha) throw Error(`Unexpected tag object: ${tagName}`)
     target = annotation.object
@@ -88,7 +99,7 @@ async function publish() {
   if (process.env.GITHUB_EVENT_NAME !== 'push' || process.env.GITHUB_REF !== 'refs/heads/master') {
     return 'Skipped: not a master push'
   }
-  if (!repository || !GH_TOKEN || !/^[a-f0-9]{40}$/.test(sha)) throw Error('Missing release context')
+  if (!repository || !GH_TOKEN || !isFullSha(sha)) throw Error('Missing release context')
   const pulls = await list(`commits/${sha}/pulls`)
   const candidates = pulls.filter(isCandidate)
   if (candidates.length > 1) throw Error('Multiple release PRs')
@@ -121,7 +132,7 @@ async function publish() {
     })
     published = await response.json()
   }
-  if (typeof published?.published_at !== 'string' || !Number.isFinite(Date.parse(published.published_at)) ||
+  if (!isGitHubTimestamp(published?.published_at) ||
       Object.entries(release).some(([key, value]) => published[key] !== value)) {
     throw Error(`Unexpected release: ${release.tag_name}`)
   }
@@ -140,7 +151,7 @@ async function publish() {
 
   const master = await (await request('git/ref/heads/master')).json()
   if (master?.ref !== 'refs/heads/master' || master.object?.type !== 'commit' ||
-      typeof master.object.sha !== 'string' || !/^[a-f0-9]{40}$/.test(master.object.sha)) {
+      !isFullSha(master.object.sha)) {
     throw Error('Invalid master head')
   }
   if (master.object.sha === sha) return 'No new commits on master'

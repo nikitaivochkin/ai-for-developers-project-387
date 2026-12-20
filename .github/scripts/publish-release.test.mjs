@@ -135,7 +135,9 @@ function blocked(t, options, reason) {
 
 test('pending label cannot authorize a contradictory PR', t => {
   for (const change of [
-    { merge_commit_sha: null }, { merged_at: null }, { state: 'open' }, { user: { login: 'octocat', type: 'User' } },
+    { merge_commit_sha: null }, { merge_commit_sha: [a] },
+    { merged_at: null }, { merged_at: 0 }, { merged_at: '0' }, { merged_at: '2026-02-29T12:00:00Z' },
+    { state: 'open' }, { user: { login: 'octocat', type: 'User' } },
     { head: { repo, ref: 'feature' } }, { head: { ...pull.head, repo: { full_name: 'fork/calendar' } } },
     { base: { repo, ref: 'dev' } }, { labels: null },
   ]) blocked(t, { pulls: [{ ...pull, ...change }] }, /Invalid release PR/)
@@ -158,6 +160,30 @@ test('missing, empty or repeated changelog sections block tag creation', t => {
   for (const history of ['', notes.split('\n')[0], changelog + '\n' + notes, '## [1.2.3](\n* broken']) {
     blocked(t, { history }, /CHANGELOG/)
   }
+})
+
+test('a second heading for the same version makes the changelog ambiguous', t => {
+  for (const duplicate of [
+    notes.replace('## ', '##  '), notes.replace('## ', '   ##\t'),
+    ' ## [1.2.3]', '## 1.2.3', '## v1.2.3',
+  ]) {
+    blocked(t, { history: changelog + '\n\n' + duplicate }, /CHANGELOG/)
+  }
+})
+
+test('a single linked version heading accepts Markdown indentation and spacing', t => {
+  const history = changelog.replace('## [1.2.3]', '   ##\t [1.2.3]')
+  const body = notes.replace('## ', '##\t ')
+  const result = run(t, { history, published: { ...publishedRelease, body } })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.writes[1].body.body, body)
+})
+
+test('an indented changelog heading ends the current release notes', t => {
+  const history = changelog.replace('## [1.2.2]', '  ##\t[1.2.2]')
+  const result = run(t, { history })
+  assert.deepEqual(result.writes, [createTag, createRelease, ...labelWrites])
+  assert.equal(result.status, 0, result.stderr)
 })
 
 test('unknown state or a conflicting tag blocks all writes', t => {
@@ -290,7 +316,8 @@ test('an annotated tag must resolve to the verified commit', t => {
 
 test('a conflicting or unpublished release cannot be modified or marked tagged', t => {
   for (const change of [
-    { name: 'v1.2.4' }, { tag_name: 'v1.2.4' }, { body: 'other notes' }, { prerelease: true }, { draft: true }, { published_at: null },
+    { name: 'v1.2.4' }, { tag_name: 'v1.2.4' }, { body: 'other notes' }, { prerelease: true }, { draft: true },
+    { published_at: null }, { published_at: '0' },
   ]) {
     blocked(t, { tags: [tag], releases: [{ ...publishedRelease, ...change }] }, /release/i)
   }
