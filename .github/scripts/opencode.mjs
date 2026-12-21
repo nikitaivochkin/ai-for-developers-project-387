@@ -56,7 +56,7 @@ const failures = new Map([
   ['invalid', 'CLI OpenCode не вернул корректный итоговый ответ.'],
 ])
 
-class RunFailure extends Error {
+export class RunFailure extends Error {
   constructor(code) {
     super(failures.get(code))
     this.code = code
