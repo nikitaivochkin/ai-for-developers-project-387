@@ -12,6 +12,8 @@ const issue = {
   title: 'Нет слотов', body: 'Сегодня нет свободного времени', labels: [],
   updated_at: '2026-12-20T15:00:00Z',
 }
+const target = '/repos/owner/calendar/issues/42'
+const pending = { ...issue, labels: [{ name: 'needs-triage' }, { name: 'documentation' }] }
 
 function runner(t, opened = issue) {
   const cwd = mkdtempSync(join(tmpdir(), 'triage-'))
@@ -28,10 +30,20 @@ function runner(t, opened = issue) {
   function live(current, comments = [], related = []) {
     writeFileSync(join(cwd, 'live'), JSON.stringify({ current, comments, related }))
   }
+  function snapshot() {
+    return JSON.parse(readFileSync(join(cwd, 'live'), 'utf8'))
+  }
   live(opened)
   writeFileSync(github, `
-    import { readFileSync, appendFileSync } from 'node:fs'
+    import { readFileSync, appendFileSync, writeFileSync } from 'node:fs'
     const { current, comments, related } = JSON.parse(readFileSync('live'))
+    function forbidden() {
+      return new Response('private', { status: 403 })
+    }
+    function save(result, status = 200) {
+      writeFileSync('live', JSON.stringify({ current, comments, related }))
+      return Response.json(result, { status })
+    }
     globalThis.fetch = async (url, options) => {
       if (url === 'https://opencode.ai/inference/go/v1/usage') {
         return Response.json({ usage: { weekly: { percent: 30, resetsAt: '2026-12-25T00:00:00Z' } } })
@@ -43,9 +55,25 @@ function runner(t, opened = issue) {
       if (request.method !== 'GET') {
         const body = request.body ? await request.json() : null
         appendFileSync('writes', JSON.stringify([request.method, pathname, body]) + '\\n')
-        if (process.env.REJECT_REMOVAL && request.method === 'DELETE') return new Response('private', { status: 403 })
-        if (process.env.REJECT_COMMENT && pathname.endsWith('/comments')) return new Response('private', { status: 403 })
-        return Response.json({}, { status: pathname.endsWith('/comments') ? 201 : 200 })
+        if (request.method === 'POST' && pathname === '${target}/comments') {
+          if (process.env.REJECT_COMMENT) return forbidden()
+          const comment = { body: body.body, user: { login: 'github-actions[bot]', type: 'Bot' } }
+          comments.push(comment)
+          return save(comment, 201)
+        }
+        if (request.method === 'DELETE' && pathname === '${target}/labels/needs-triage') {
+          if (process.env.REJECT_REMOVAL) return forbidden()
+          current.labels = current.labels.filter(label => label.name !== 'needs-triage')
+          return save(current.labels)
+        }
+        if (request.method === 'POST' && pathname === '${target}/labels') {
+          if (process.env.REJECT_LABELS) return forbidden()
+          for (const name of body.labels) {
+            if (!current.labels.some(label => label.name === name)) current.labels.push({ name })
+          }
+          return save(current.labels)
+        }
+        throw Error('Unexpected write')
       }
       if (pathname === '/repos/owner/calendar/issues/42') return Response.json(current)
       const start = (Number(searchParams.get('page') || 1) - 1) * 100
@@ -70,9 +98,12 @@ function runner(t, opened = issue) {
     env.GH_TOKEN = 'actions-token'
     delete env.OPENCODE_API_KEY
     env.TRIAGE_RESULT = output.trim().slice('result='.length)
-    return step('publish')
+    assert.ok(env.TRIAGE_RESULT, 'missing analysis result')
+    const result = step('publish')
+    assert.ok(!result.log.includes(env.TRIAGE_RESULT), 'encoded analysis result in the log')
+    return result
   }
-  return { env, cwd, step, live, writes, publish }
+  return { env, cwd, step, live, snapshot, writes, publish }
 }
 
 test('owner issue without state or with needs-triage is admitted before installation', t => {
@@ -200,8 +231,6 @@ test('provider failure reports usage and only a safe diagnostic without retry or
   assert.equal(readFileSync(join(run.cwd, 'calls'), 'utf8').trim().split('\n').length, 1)
 })
 
-const target = '/repos/owner/calendar/issues/42'
-
 test('the publisher posts one attributed recommendation and adds only category and state', t => {
   const run = runner(t, { ...issue, labels: [{ name: 'documentation' }] })
   const result = run.publish(analyze(run).output)
@@ -226,14 +255,23 @@ const needsInfo = {
   recommendation: 'Уточните, какой срок вам нужен. Предлагаю месяц.',
 }
 
+function assertSafeLog(log) {
+  assert.doesNotMatch(log, /private|actions-token|fixture-model-key/)
+  for (const text of [needsInfo.reason, needsInfo.findings, needsInfo.recommendation]) {
+    assert.ok(!log.includes(text), 'triage text in the log')
+  }
+}
+
 test('publisher transitions needs-triage to needs-info without replacing unrelated labels', t => {
-  const run = runner(t, { ...issue, labels: [{ name: 'needs-triage' }, { name: 'documentation' }] })
+  const run = runner(t, pending)
   const { output } = analyze(run, answerCode(needsInfo))
   assert.equal(run.publish(output).status, 0)
   assert.deepEqual(run.writes().slice(1), [
     ['DELETE', target + '/labels/needs-triage', null],
     ['POST', target + '/labels', { labels: ['enhancement', 'needs-info'] }],
   ])
+  assert.deepEqual(run.snapshot().current.labels.map(label => label.name).sort(),
+    ['documentation', 'enhancement', 'needs-info'])
 })
 
 test('only an Actions bot marker prevents a second publication, including on later pages', t => {
@@ -283,13 +321,15 @@ test('publisher independently rejects tampered job output without any GitHub wri
 })
 
 test('publisher reports a refused comment without printing the response or changing labels', t => {
-  const run = runner(t)
+  const run = runner(t, pending)
   run.env.REJECT_COMMENT = '1'
-  const result = run.publish(analyze(run).output)
+  const result = run.publish(analyze(run, answerCode(needsInfo)).output)
   assert.equal(result.status, 1)
   assert.match(result.log, /POST.*comments.*403/)
-  assert.doesNotMatch(result.log, /private|actions-token|Расписание/)
+  assertSafeLog(result.log)
   assert.deepEqual(run.writes().map(([, path]) => path), [target + '/comments'])
+  assert.deepEqual(run.snapshot().current.labels, pending.labels)
+  assert.deepEqual(run.snapshot().comments, [])
 })
 
 test('a long issue and its discussion remain visible through the OpenCode read tool', t => {
@@ -316,10 +356,52 @@ test('a placeholder comment without findings and recommendations cannot authoriz
 })
 
 test('refused removal of needs-triage cannot leave two states on the issue', t => {
-  const run = runner(t, { ...issue, labels: [{ name: 'needs-triage' }] })
+  const run = runner(t, pending)
   run.env.REJECT_REMOVAL = '1'
-  const result = run.publish(analyze(run, answerCode(needsInfo)).output)
+  const { output } = analyze(run, answerCode(needsInfo))
+  const result = run.publish(output)
   assert.equal(result.status, 1)
   assert.match(result.log, /DELETE.*403/)
+  assertSafeLog(result.log)
+  const partial = run.snapshot()
+  assert.deepEqual(partial.current.labels, pending.labels)
+  assert.equal(partial.comments.length, 1)
   assert.ok(!run.writes().some(([, , data]) => data?.labels?.includes('needs-info')))
+  assertSkippedRetry(t, partial, output)
+})
+
+function assertSkippedRetry(t, state, output) {
+  // A full rerun starts with prepare. Retrying only the failed job reuses the analysis.
+  const retry = runner(t, pending)
+  retry.live(state.current, state.comments, state.related)
+  const prepare = retry.step('prepare')
+  assert.equal(prepare.status, 0)
+  assert.equal(prepare.output, '')
+  const publish = retry.publish(output)
+  assert.equal(publish.status, 0)
+  assertSafeLog(prepare.log + publish.log)
+  assert.deepEqual(retry.writes(), [])
+  assert.deepEqual(retry.snapshot(), state)
+}
+
+test('refused label assignment leaves one recommendation and retries preserve manual recovery', t => {
+  const run = runner(t, pending)
+  const { output } = analyze(run, answerCode(needsInfo))
+  run.env.REJECT_LABELS = '1'
+  const result = run.publish(output)
+  assert.equal(result.status, 1)
+  assert.match(result.log, /POST.*labels.*403/)
+  assertSafeLog(result.log)
+  const partial = run.snapshot()
+  const { current, comments } = partial
+  assert.deepEqual(current.labels, [{ name: 'documentation' }])
+  assert.equal(comments.length, 1)
+  assert.ok(comments[0].body.includes(needsInfo.recommendation))
+  assertSkippedRetry(t, partial, output)
+
+  const restored = {
+    ...current,
+    labels: [...current.labels, { name: 'bug' }, { name: 'needs-info' }],
+  }
+  assertSkippedRetry(t, { ...partial, current: restored }, output)
 })
