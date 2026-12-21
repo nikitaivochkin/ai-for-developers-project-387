@@ -7,6 +7,7 @@ import { parse, stringify } from 'yaml'
 const directory = new URL('../workflows/', import.meta.url)
 const entry = 'opencode.yml'
 const session = 'opencode-session.yml'
+const triage = 'opencode-triage.yml'
 
 function workflow(file) {
   const contents = readFileSync(new URL(file, directory), 'utf8')
@@ -19,8 +20,9 @@ function workflow(file) {
 
 const config = {
   others: Object.fromEntries(readdirSync(directory)
-    .filter(file => /\.ya?ml$/i.test(file) && file !== entry && file !== session)
+    .filter(file => /\.ya?ml$/i.test(file) && ![entry, session, triage].includes(file))
     .map(file => [file, workflow(file)])),
+  triage: workflow(triage),
   entry: workflow(entry),
   session: workflow(session),
   agent: JSON.parse(readFileSync(new URL('../../opencode.json', import.meta.url), 'utf8')),
@@ -131,9 +133,12 @@ function steps(where, job) {
     assert.ok(first < second, where + ' ' + rule)
   }
   const admission = where === entry + ' authorize'
+  const sessionJob = where.startsWith(session + ' ')
   const control = action('actions/checkout', {
-    ref: 'refs/heads/master', 'persist-credentials': false, ...(admission ? {} : { path: 'control' }),
-  }, admission ? {} : { id: 'checkout' })
+    'persist-credentials': false,
+    ...(admission || sessionJob ? { ref: 'refs/heads/master' } : {}),
+    ...(sessionJob ? { path: 'control' } : {}),
+  }, sessionJob ? { id: 'checkout' } : {})
   const node = action('actions/setup-node', { 'node-version': 24, 'package-manager-cache': false })
   function download() {
     return action('actions/download-artifact', { name: attempt, path: '${{ runner.temp }}/edits' })
@@ -454,4 +459,65 @@ test('other workflows may describe OpenCode credentials without reading them', (
     steps: [{ name: 'Do not use secrets.AGENT_GITHUB_TOKEN', run: '# secrets.OPENCODE_API_KEY\necho ok' }],
   } } } }
   validate(copy)
+})
+
+test('triage only queues newly opened issues and holds the repository slot through publication', () => {
+  const { jobs, ...settings } = config.triage
+  fields(triage, settings, {
+    on: { issues: { types: ['opened'] } }, permissions: {},
+    concurrency: { group: 'opencode-triage', queue: 'max', 'cancel-in-progress': false },
+  })
+  assert.deepEqual(Object.keys(jobs).sort(), ['analyze', 'publish'])
+})
+
+const triageScript = 'node .github/scripts/triage.mjs '
+
+test('triage publishes on a separate runner using only the event and the successful analysis', () => {
+  const { publish } = config.triage.jobs
+  const where = triage + ' publish'
+  runner(where, publish, 3, { contents: 'read', issues: 'write' }, {
+    needs: 'analyze', if: "needs.analyze.outputs.result != ''",
+  })
+  const { control, node, run, before, done } = steps(where, publish)
+  const post = run('publish', triageScript + 'publish', {
+    env: { ...token, TRIAGE_RESULT: '${{ needs.analyze.outputs.result }}' },
+  })
+  before(Math.max(control, node), post, 'trusted checkout before publication')
+  done()
+})
+
+test('triage grants the model key only after admission, with read-only tools and no retries', () => {
+  const { analyze } = config.triage.jobs
+  const where = triage + ' analyze'
+  runner(where, analyze, 25, { contents: 'read', issues: 'read' }, {
+    outputs: { result: '${{ steps.run.outputs.result }}' },
+  })
+  const { control, node, run, before, done } = steps(where, analyze)
+  const prepare = run('prepare', triageScript + 'prepare', { id: 'prepare', env: token })
+  const eligible = { if: "steps.prepare.outputs.eligible == 'true'" }
+  const install = { ...eligible, 'timeout-minutes': 2 }
+  const cli = run('CLI', 'npm install --global @opencode/cli@2.5.1', install)
+  const skill = run('skill', [
+    "npx --yes skills@1.11.0 add 'mattpocock/skills#d1478fcb140db0b93c0c8df17bcfd311844749d0' --skill triage --agent opencode --global --yes",
+    'test -s "$HOME/.agents/skills/triage/SKILL.md"',
+  ].join('\n'), install)
+  const model = run('analyze', triageScript + 'analyze', {
+    ...eligible, id: 'run', 'timeout-minutes': 21,
+    env: {
+      OPENCODE_API_KEY: '${{ secrets.OPENCODE_API_KEY }}',
+      OPENCODE_CONFIG_CONTENT: {
+        permissions: [
+          { action: '*', resource: '*', effect: 'deny' },
+          ...['read', 'glob', 'grep'].map(action => ({ action, resource: '*', effect: 'allow' })),
+          { action: 'external_directory', resource: '~/.agents/skills/triage/*', effect: 'allow' },
+          { action: 'skill', resource: 'triage', effect: 'allow' },
+        ],
+        plugins: ['file://${{ github.workspace }}/.github/scripts/no-retry'],
+      },
+    },
+  })
+  before(Math.max(control, node), prepare, 'trusted checkout before admission')
+  before(prepare, Math.min(cli, skill), 'admit before installing')
+  before(Math.max(cli, skill), model, 'install before credential')
+  done()
 })

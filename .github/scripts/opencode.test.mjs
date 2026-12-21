@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFil
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { fakeCLI } from './fake-cli.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { authorize, parseCommand, runOpenCode } from './opencode.mjs'
@@ -92,20 +93,6 @@ test('admission outputs only the queue number and blocks reruns by other users',
   assert.equal(step('authorize').status, 0)
   assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), 'number=42\n')
 })
-
-function fakeCLI(cwd, code) {
-  writeFileSync(join(cwd, 'opencode'), `#!${process.execPath}
-    const fs = require('node:fs')
-    fs.appendFileSync('calls', JSON.stringify({ args: process.argv.slice(2), input: fs.readFileSync(0, 'utf8') }) + '\\n')
-    function answer(text) {
-      const messageID = 'final'
-      console.log(JSON.stringify({ type: 'step_start', part: { messageID } }))
-      console.log(JSON.stringify({ type: 'text', part: { messageID, text } }))
-      console.log(JSON.stringify({ type: 'step_finish', part: { messageID, reason: 'stop' } }))
-    }
-    ${code}
-  `, { mode: 0o700 })
-}
 
 test('one call passes the request as data and posts only the final answer in the same issue', t => {
   const request = 'объясни "$(touch BAD)"\n\' ; echo --model kimi'

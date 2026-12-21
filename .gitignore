@@ -14,3 +14,4 @@ backend/calendar.sqlite3*
 .kimi-code/user-history/
 .env
 .env.*
+.codex

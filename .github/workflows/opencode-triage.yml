@@ -1,0 +1,83 @@
+name: OpenCode triage
+
+on:
+  issues:
+    types: [opened]
+
+permissions: {}
+
+concurrency:
+  group: opencode-triage
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  analyze:
+    timeout-minutes: 25
+    outputs:
+      result: ${{ steps.run.outputs.result }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check eligibility and collect issue context
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/triage.mjs prepare
+      - name: Install OpenCode
+        if: steps.prepare.outputs.eligible == 'true'
+        timeout-minutes: 2
+        run: npm install --global @opencode/cli@2.5.1
+      - name: Install Matt Pocock triage v1.3.2
+        if: steps.prepare.outputs.eligible == 'true'
+        timeout-minutes: 2
+        run: |
+          npx --yes skills@1.11.0 add 'mattpocock/skills#d1478fcb140db0b93c0c8df17bcfd311844749d0' --skill triage --agent opencode --global --yes
+          test -s "$HOME/.agents/skills/triage/SKILL.md"
+      - name: Run OpenCode
+        id: run
+        if: steps.prepare.outputs.eligible == 'true'
+        timeout-minutes: 21
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG_CONTENT: >-
+            {"permissions":[
+              {"action":"*","resource":"*","effect":"deny"},
+              {"action":"read","resource":"*","effect":"allow"},
+              {"action":"glob","resource":"*","effect":"allow"},
+              {"action":"grep","resource":"*","effect":"allow"},
+              {"action":"external_directory","resource":"~/.agents/skills/triage/*","effect":"allow"},
+              {"action":"skill","resource":"triage","effect":"allow"}],
+             "plugins":["file://${{ github.workspace }}/.github/scripts/no-retry"]}
+        run: node .github/scripts/triage.mjs analyze
+
+  publish:
+    needs: analyze
+    if: needs.analyze.outputs.result != ''
+    timeout-minutes: 3
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Publish triage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRIAGE_RESULT: ${{ needs.analyze.outputs.result }}
+        run: node .github/scripts/triage.mjs publish
