@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.2](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.6.1...v0.6.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ci:** разрешить publish менять метки релизного PR ([#15](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/15)) ([25ce8ed](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/25ce8ed76a9d4a55fc7a7b873411a19e6355f088))
+* **ci:** увеличить тайм-ауты OpenCode и сообщать причину сбоя ([#27](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/27)) ([475e9a5](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/475e9a5982b578d42440ee795cde1b2a8f5f20a2))
+* **ci:** увеличить тайм-ауты OpenCode и сообщать причину сбоя ([#27](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/27)) ([f0f87ca](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/f0f87ca80788a730cf6c6bff7336add2ad1221e5))
+
 ## [0.6.1](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.6.0...v0.6.1) (2026-12-20)
 
 
