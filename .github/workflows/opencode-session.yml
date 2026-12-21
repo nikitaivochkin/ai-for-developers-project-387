@@ -13,7 +13,7 @@ permissions: {}
 jobs:
   agent:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
     permissions:
       contents: read
       issues: write
@@ -62,8 +62,8 @@ jobs:
         run: node control/.github/scripts/opencode.mjs verify
       - name: Run OpenCode
         id: run
-        # The CLI stops at 7 minutes. Allow time for the final usage reading.
-        timeout-minutes: 8
+        # Allow a minute beyond the CLI deadline for usage readings and diagnostics.
+        timeout-minutes: 21
         env:
           GH_TOKEN: ${{ github.token }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
@@ -83,6 +83,7 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && (failure() || steps.run.outputs.changed != 'true') }}
         env:
           AGENT_OUTCOME: ${{ job.status }}
+          RUN_FAILURE: ${{ steps.run.outputs.failure }}
           GH_TOKEN: ${{ github.token }}
         run: node control/.github/scripts/opencode.mjs reply
 

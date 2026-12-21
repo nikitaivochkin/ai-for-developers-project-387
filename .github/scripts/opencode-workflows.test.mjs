@@ -177,7 +177,7 @@ function agentSteps(job) {
     env: { ...token, BASE_SHA: '${{ steps.target.outputs.sha }}', BRANCH: '${{ steps.target.outputs.branch }}' },
   })
   const model = script('run work', {
-    id: 'run', 'timeout-minutes': 8,
+    id: 'run', 'timeout-minutes': 21,
     env: {
       ...token,
       OPENCODE_API_KEY: '${{ secrets.OPENCODE_API_KEY }}',
@@ -193,7 +193,7 @@ function agentSteps(job) {
   }, { if: "steps.run.outputs.changed == 'true'" })
   const reply = script('reply', {
     if: "!cancelled() && steps.checkout.outcome == 'success' && (failure() || steps.run.outputs.changed != 'true')",
-    env: { ...token, AGENT_OUTCOME: '${{ job.status }}' },
+    env: { ...token, AGENT_OUTCOME: '${{ job.status }}', RUN_FAILURE: '${{ steps.run.outputs.failure }}' },
   })
   before(Math.max(control, node), target, 'controller before target')
   before(target, work, 'target before work')
@@ -307,7 +307,7 @@ function validate({ entry: caller, session: called, agent: settings, others }) {
     uses: './.github/workflows/opencode-session.yml',
     secrets: { OPENCODE_API_KEY: '${{ secrets.OPENCODE_API_KEY }}', AGENT_GITHUB_TOKEN: '${{ secrets.AGENT_GITHUB_TOKEN }}' },
   })
-  runner(session + ' agent', agent, 12, writeComments, {
+  runner(session + ' agent', agent, 25, writeComments, {
     outputs: {
       branch: '${{ steps.target.outputs.branch }}', sha: '${{ steps.target.outputs.sha }}',
       changed: '${{ steps.run.outputs.changed }}', answer: '${{ steps.run.outputs.answer }}',
@@ -433,6 +433,13 @@ for (const [rule, change] of [
     copy.others = { 'extra.yaml': { jobs: { other: change } } }
   })
 }
+
+rejects(session + ' agent run work timeout-minutes', ({ session }) => {
+  command(session.jobs.agent, 'run work')['timeout-minutes'] = 20
+})
+rejects(session + ' agent reply env', ({ session }) => {
+  delete command(session.jobs.agent, ' reply').env.RUN_FAILURE
+})
 
 rejects(session + ' agent run work env', ({ session }) => {
   const { env } = command(session.jobs.agent, 'run work')

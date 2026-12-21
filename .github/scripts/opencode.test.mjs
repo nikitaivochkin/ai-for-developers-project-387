@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -177,49 +177,101 @@ test('an empty, incomplete or mismatched final step cannot publish an earlier pl
   }
 })
 
-test('on model failure a partial response and provider errors stay private', t => {
-  const { cwd, env, step } = runner(t)
-  fakeCLI(cwd, `
-    console.error('provider: private data')
-    console.log(JSON.stringify({ type: 'step_start', part: { messageID: '1' } }))
-    console.log(JSON.stringify({ type: 'text', part: { messageID: '1', text: 'Partial response' } }))
-    console.log(JSON.stringify({ type: 'error', error: { message: 'provider: private data' } }))
-    process.exitCode = 1
-  `)
+function checkFailure({ cwd, env, step }, category, diagnosis) {
   const result = step('run')
   assert.equal(result.status, 1)
-  assert.doesNotMatch(result.stderr + result.stdout, /provider|Partial|private/)
-  JSON.parse(readFileSync(join(cwd, 'calls'), 'utf8'))
+  const output = readFileSync(env.GITHUB_OUTPUT, 'utf8')
+  assert.equal(output, `failure=${category}\n`)
+  assert.equal(existsSync(join(cwd, 'opencode-answer')), false)
+  assert.equal(existsSync(join(cwd, 'changes.patch')), false)
   env.GITHUB_RUN_ID = '456'
   env.AGENT_OUTCOME = 'failure'
-  const { body } = reply(cwd, env, step)
-  assert.ok(body.body.includes('https://github.com/octocat/calendar/actions/runs/456'))
-  assert.doesNotMatch(body.body, /provider|Partial|private/)
-})
+  env.RUN_FAILURE = output.trim().slice('failure='.length)
+  const comment = reply(cwd, env, step).body.body
+  assert.ok(comment.includes('https://github.com/octocat/calendar/actions/runs/456'))
+  for (const text of [result.stdout + result.stderr, comment]) {
+    assert.match(text, diagnosis)
+    assert.doesNotMatch(text, /private|Partial|actions-token|fixture-key|raw-data|Switch to --kimi/)
+  }
+  if (category !== 'spawn') {
+    assert.equal(readFileSync(join(cwd, 'calls'), 'utf8').trim().split('\n').length, 1)
+  }
+}
 
-test('retry events abort the CLI before a second provider call', t => {
-  const { cwd, step } = runner(t)
-  fakeCLI(cwd, `
-    console.log(JSON.stringify({ type: 'retry', attempt: 1, error: { message: 'provider' } }))
-    setTimeout(() => answer('Retried'), 500)
-  `)
-  assert.equal(step('run').status, 1)
-})
-
-test('the seven-minute deadline terminates a stalled session instead of accepting a late answer', async t => {
-  const { cwd, env } = runner(t)
-  const schedule = setTimeout
-  let deadline
-  t.mock.method(globalThis, 'setTimeout', (stop, delay) => {
-    deadline = delay
-    return schedule(stop, 500)
+for (const [event, errorType, category, diagnosis] of [
+  ['error', 'provider.rate-limit', 'provider', /провайдер/i],
+  ['error', 'provider.timeout', 'provider', /провайдер/i],
+  ['retry', 'provider.transport', 'provider', /провайдер/i],
+  ['retry', undefined, 'retry', /повтор/i],
+  ['error', 'unknown', 'session', /ошибк.*сесси/i],
+]) {
+  test(`${event} with ${errorType ?? 'no error type'} reports only the safe category in the log and reply`, t => {
+    const run = runner(t, { ...issue, comment: { ...issue.comment, body: '/oc private request' } })
+    run.env.OPENCODE_API_KEY = 'fixture-key'
+    fakeCLI(run.cwd, `
+      console.error('private stderr')
+      console.log(JSON.stringify({ type: 'step_start', part: { messageID: '1' } }))
+      console.log(JSON.stringify({ type: 'text', part: { messageID: '1', text: 'Partial response' } }))
+      const error = { type: ${JSON.stringify(errorType)}, message: 'provider.timeout private ' +
+        process.env.GH_TOKEN + process.env.OPENCODE_API_KEY, response: { body: 'raw-data' } }
+      console.log(JSON.stringify({ type: '${event}', attempt: 1, error }))
+      setTimeout(() => fs.writeFileSync('retried', ''), 500)
+    `)
+    checkFailure(run, category, diagnosis)
+    assert.equal(existsSync(join(run.cwd, 'retried')), false)
   })
-  fakeCLI(cwd, `
-    setTimeout(() => answer('Too late'), 1500)
+}
+
+for (const [category, code, diagnosis] of [
+  ['spawn', null, /запустить.*CLI/i],
+  ['exit', "answer('Partial'); process.exitCode = 2", /CLI.*аварийно|CLI.*с ошибкой/i],
+  ['exit', "process.kill(process.pid, 'SIGTERM')", /CLI.*аварийно|CLI.*с ошибкой/i],
+  ['invalid', "console.log('private malformed JSON')", /CLI.*ответ/i],
+  ['invalid', "answer('')", /CLI.*ответ/i],
+  ['invalid', "answer('OPENCODE_PUBLISH')", /CLI.*ответ/i],
+  ['invalid', "answer({ value: 'private' })", /CLI.*ответ/i],
+]) {
+  test(`CLI failure (${code ?? 'missing executable'}) cannot publish an answer or leak raw output`, t => {
+    const run = runner(t)
+    if (code) fakeCLI(run.cwd, code)
+    checkFailure(run, category, diagnosis)
+  })
+}
+
+test('a twenty-minute deadline stops a stalled CLI and warns before a manual retry', t => {
+  const run = runner(t)
+  appendFileSync(join(run.cwd, 'history.mjs'), `
+    import { writeFileSync } from 'node:fs'
+    const schedule = setTimeout
+    globalThis.setTimeout = (stop, delay, ...args) => {
+      if (delay < 60_000) return schedule(stop, delay, ...args)
+      writeFileSync('deadline', String(delay))
+      return schedule(stop, 500, ...args)
+    }
   `)
-  await assert.rejects(runOpenCode({ number: 42, model }, 'hello', { cwd, env }))
-  assert.equal(deadline, 7 * 60_000)
-  JSON.parse(readFileSync(join(cwd, 'calls'), 'utf8'))
+  fakeCLI(run.cwd, "setTimeout(() => fs.writeFileSync('late-action', ''), 1500)")
+  checkFailure(run, 'timeout', /20 минут.*частичн.*проверьте.*перед повтор/i)
+  assert.equal(readFileSync(join(run.cwd, 'deadline'), 'utf8'), '1200000')
+  assert.equal(existsSync(join(run.cwd, 'late-action')), false)
+})
+
+test('failure to write the diagnosis keeps the original log message and hides the exception', t => {
+  const { cwd, env, step } = runner(t)
+  env.GITHUB_OUTPUT = join(cwd, 'private-path', 'output')
+  fakeCLI(cwd, "process.exitCode = 1")
+  const result = step('run')
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /CLI.*с ошибкой/)
+  assert.doesNotMatch(result.stderr + result.stdout, /private-path|ENOENT/)
+})
+
+test('an unknown run failure code cannot inject a diagnosis into the reply', t => {
+  const { cwd, env, step } = runner(t)
+  env.AGENT_OUTCOME = 'failure'
+  env.RUN_FAILURE = 'timeout\nprivate'
+  const comment = reply(cwd, env, step).body.body
+  assert.match(comment, /не смог выполнить запрос/)
+  assert.doesNotMatch(comment, /private|20 минут/)
 })
 
 test('an answer containing the model credential cannot be published', t => {
@@ -387,14 +439,14 @@ test('Actions reports Go usage around the CLI call for all three limits', async 
 })
 
 for (const [failure, code] of [
-  ['provider error', "console.log(JSON.stringify({ type: 'error', error: { message: 'private' } }))"],
+  ['provider', "console.log(JSON.stringify({ type: 'error', error: { type: 'provider.auth', message: 'private' } }))"],
   ['timeout', 'setTimeout(() => process.exit(1), 5000)'],
 ]) {
   test('usage is reported after ' + failure + ' without a retry or fallback', async t => {
     const { run, requests, summary, calls } = measuredRun(t, [
       Response.json({ usage: before }), Response.json({ usage: after }),
     ], code)
-    await assert.rejects(run(500), /OpenCode aborted/)
+    await assert.rejects(run(500), { code: failure })
     assert.deepEqual(requests.map(request => request.called), [false, true])
     assert.equal(calls().length, 1)
     assert.match(summary(), /5 часов.*30%.*34%/)

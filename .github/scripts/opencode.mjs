@@ -44,7 +44,26 @@ async function runCLI(task, prompt, options) {
   }
 }
 
-function launch(task, message, { cwd, env = process.env, timeout = 420_000 }) {
+const cliMinutes = 20
+// Only these codes cross the step boundary. Never forward CLI output or exception text.
+const failures = new Map([
+  ['timeout', `OpenCode не уложился в ${cliMinutes} минут. Поручение могло быть выполнено частично. Проверьте результат перед повторным запуском.`],
+  ['provider', 'OpenCode сообщил об ошибке провайдера модели.'],
+  ['retry', 'OpenCode запросил повторную попытку. Автоматические повторы отключены.'],
+  ['session', 'OpenCode сообщил об ошибке сессии.'],
+  ['spawn', 'Не удалось запустить CLI OpenCode.'],
+  ['exit', 'CLI OpenCode завершился с ошибкой или был прерван.'],
+  ['invalid', 'CLI OpenCode не вернул корректный итоговый ответ.'],
+])
+
+class RunFailure extends Error {
+  constructor(code) {
+    super(failures.get(code))
+    this.code = code
+  }
+}
+
+function launch(task, message, { cwd, env = process.env, timeout = cliMinutes * 60_000 }) {
   const { PATH, HOME, GH_TOKEN, OPENCODE_API_KEY, OPENCODE_CONFIG_CONTENT } = env
   const args = [
     'run', '--standalone', '--auto', '--archived', '--format', 'json',
@@ -62,36 +81,42 @@ function launch(task, message, { cwd, env = process.env, timeout = 420_000 }) {
     let messageID
     let finished = false
     // CLI and its private server belong to a separate process group on the Linux runner.
-    const stop = () => {
-      reject(new Error('OpenCode aborted'))
+    const stop = code => {
+      reject(new RunFailure(code))
       try {
         process.kill(-child.pid, 'SIGKILL')
       } catch (error) {
-        if (error.code !== 'ESRCH') throw error
+        if (error.code !== 'ESRCH') console.warn('Не удалось остановить группу процессов OpenCode.')
       }
     }
-    const deadline = setTimeout(stop, timeout)
-    child.on('error', reject)
+    const deadline = setTimeout(() => stop('timeout'), timeout)
+    child.on('error', () => reject(new RunFailure('spawn')))
     createInterface({ input: child.stdout }).on('line', line => {
       try {
-        const { type, part } = JSON.parse(line)
-        if (type === 'error' || type === 'retry') return stop()
+        const { type, part, error } = JSON.parse(line)
+        if (type === 'error' || type === 'retry') {
+          if (typeof error?.type === 'string' && error.type.startsWith('provider.')) return stop('provider')
+          return stop(type === 'retry' ? 'retry' : 'session')
+        }
         if (type === 'step_start') {
           messageID = part.messageID
           answer = ''
           finished = false
         } else if (type === 'text' || type === 'step_finish') {
-          if (!messageID || part.messageID !== messageID || finished) return stop()
-          if (type === 'text') answer += part.text
-          else finished = part.reason === 'stop'
+          if (!messageID || part.messageID !== messageID || finished) return stop('invalid')
+          if (type === 'text') {
+            if (typeof part.text !== 'string') return stop('invalid')
+            answer += part.text
+          } else finished = part.reason === 'stop'
         }
       } catch {
-        stop()
+        stop('invalid')
       }
     })
     child.on('close', code => {
       clearTimeout(deadline)
-      if (code !== 0 || !finished || !answer.trim()) reject(new Error('OpenCode failed'))
+      if (code !== 0) reject(new RunFailure('exit'))
+      else if (!finished || !answer.trim()) reject(new RunFailure('invalid'))
       else resolve(answer.trim())
     })
   })
@@ -154,7 +179,7 @@ async function main(mode, cwd) {
     const prompt = await promptFor(task, event)
     const { answer: result, attachment } = await runOpenCode(task, prompt, { cwd })
     const answer = result.replace(/(?:^|\r?\n)OPENCODE_PUBLISH$/, '').trimEnd()
-    if (!answer) throw new Error('Missing answer')
+    if (!answer) throw new RunFailure('invalid')
     const patch = answer !== result && cwd ? stagedPatch(cwd, attachment) : null
     if ([env.OPENCODE_API_KEY, env.GH_TOKEN].some(value => value && (answer.includes(value) || patch?.includes(value)))) {
       throw new Error('Unsafe answer')
@@ -168,7 +193,7 @@ async function main(mode, cwd) {
     const url = `https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
     const failure = env.CHECK_OUTCOME === 'failure'
       ? 'Проверка изменений не прошла. Ветка не отправлена.'
-      : 'OpenCode не смог выполнить запрос.'
+      : failures.get(env.RUN_FAILURE) ?? 'OpenCode не смог выполнить запрос.'
     const body = env.AGENT_OUTCOME !== 'success'
       ? `${failure} [Запуск Actions](${url})`
       : env.ANSWER
@@ -181,8 +206,17 @@ async function main(mode, cwd) {
 if (import.meta.main) {
   try {
     await main(process.argv[2], process.argv[3])
-  } catch {
-    console.error('OpenCode workflow step failed.')
+  } catch (error) {
     process.exitCode = 1
+    if (error instanceof RunFailure) {
+      console.error(error.message)
+      try {
+        appendFileSync(process.env.GITHUB_OUTPUT, `failure=${error.code}\n`)
+      } catch {
+        console.warn('Не удалось передать причину сбоя в шаг ответа.')
+      }
+    } else {
+      console.error('OpenCode workflow step failed.')
+    }
   }
 }
