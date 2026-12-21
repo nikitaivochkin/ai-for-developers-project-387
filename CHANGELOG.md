@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.6.2...v0.7.0) (2026-12-21)
+
+
+### Features
+
+* **ci:** автоматизировать первичный разбор новых обращений через OpenCode ([#34](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/34)) ([1c536a2](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/1c536a2c5e3398d97149278ddac4fcd1e301a272))
+* **ci:** автоматизировать первичный разбор новых обращений через OpenCode ([#34](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/34)) ([b0f31c2](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/b0f31c235da1918c67e1cf22f88fc15347e39898))
+
 ## [0.6.2](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.6.1...v0.6.2) (2026-12-21)
 
 
