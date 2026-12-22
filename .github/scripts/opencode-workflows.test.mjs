@@ -287,18 +287,19 @@ function publishSteps(job) {
   const send = action('actions/checkout', {
     path: 'send', ref: source.BASE_SHA, token: '${{ secrets.AGENT_GITHUB_TOKEN }}', 'persist-credentials': true,
   })
-  const push = script('push send', { env: token })
+  const push = script('push send', { id: 'push', env: token })
   const create = script('create', {
     id: 'create', if: "github.event_name == 'issue_comment' && !github.event.issue.pull_request",
     env: { GH_TOKEN: '${{ secrets.AGENT_GITHUB_TOKEN }}' },
   })
   const update = script('update', {
-    if: "github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request", env: token,
+    id: 'update', if: "github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request", env: token,
   })
   const reply = script('reply', {
     if: "!cancelled() && steps.checkout.outcome == 'success'",
     env: {
       ...token, AGENT_OUTCOME: '${{ job.status }}', CHECK_OUTCOME: '${{ needs.check.result }}',
+      RUN_FAILURE: '${{ needs.check.outputs.failure || steps.push.outputs.failure || steps.create.outputs.failure || steps.update.outputs.failure }}',
       ANSWER: '${{ needs.agent.outputs.answer }}', PR_URL: '${{ steps.create.outputs.url }}',
     },
   })
@@ -370,6 +371,7 @@ function validate({ entry: caller, session: called, agent: settings, others }) {
   runner(session + ' check', check, 30, { contents: 'read' }, {
     needs: 'agent', if: "needs.agent.outputs.changed == 'true' && " + owner,
     outputs: {
+      failure: '${{ steps.prepare.outputs.failure }}',
       sha: '${{ steps.prepare.outputs.sha }}', edits: '${{ steps.prepare.outputs.edits }}',
       comparison: '${{ steps.report.outputs.artifact-url }}', attempt: '${{ github.run_attempt }}',
     },

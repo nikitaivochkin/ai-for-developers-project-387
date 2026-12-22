@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promptFor } from './prompt.mjs'
 import { commitChanges, createPullRequest, pullRequest, stagedPatch, targetFor, updatePullRequest } from './branches.mjs'
-import { editsDigest } from './publication.mjs'
+import { ApprovalError, editsDigest } from './publication.mjs'
 import { budget } from './budget.mjs'
 import { withUsage } from './go-usage.mjs'
 
@@ -162,6 +162,7 @@ async function main(mode, cwd) {
 
   if (!task && mode === 'authorize') return
   if (!task) throw new Error('Invalid task')
+  task.requestedAt = event.comment.created_at
   if (mode === 'authorize') {
     if (task.pr && !await targetFor(task)) return
     appendFileSync(env.GITHUB_OUTPUT, `number=${task.number}\n`)
@@ -179,7 +180,7 @@ async function main(mode, cwd) {
   }
   if (mode === 'prepare') {
     const target = { branch: env.BRANCH, sha: env.BASE_SHA }
-    const { sha, comparison } = await commitChanges(task, target, cwd, event.comment.created_at, mode)
+    const { sha, comparison } = await commitChanges(task, target, cwd, mode)
     appendFileSync(env.GITHUB_OUTPUT, 'edits=' + editsDigest() + '\n')
     if (comparison) appendFileSync(env.GITHUB_OUTPUT, 'comparison=true\n')
     appendFileSync(env.GITHUB_OUTPUT, `sha=${sha}\n`)
@@ -196,7 +197,7 @@ async function main(mode, cwd) {
     } else if (env.BASE_SHA !== target.sha || env.BRANCH !== target.branch) {
       throw new Error('Target changed')
     } else if (mode === 'push') {
-      await commitChanges(task, target, cwd, event.comment.created_at, mode)
+      await commitChanges(task, target, cwd, mode)
     }
     return
   }
@@ -257,6 +258,13 @@ async function main(mode, cwd) {
     const code = env.RUN_FAILURE
     const reason = code === 'timeout' || code === 'provider_timeout' ? 'timeout'
       : failures.has(code) && code !== 'spawn' ? 'agent_failed' : 'infra'
+    if (code === 'approval' || code === 'approval_after_push') {
+      const status = code === 'approval' ? 'Ветка не отправлена.' : 'Ветка уже отправлена. Проверьте её и состояние PR.'
+      const action = task.pr
+        ? 'Перед повтором вручную сверьте согласование и блок тикетов. Если они изменились, обновите результаты вручную.'
+        : 'Подтвердите актуальное согласование новой командой /oc с одной ссылкой на комментарий владельца.'
+      return publish(task.number, event, `Не удалось проверить согласование. ${status} ${action} [Запуск Actions](${url})`)
+    }
     const failure = env.CHECK_OUTCOME === 'failure'
       ? 'Проверка изменений не прошла. Ветка не отправлена.'
       : `${reason} — ${failures.get(code) ?? 'OpenCode не смог выполнить запрос.'}`
@@ -274,10 +282,12 @@ if (import.meta.main) {
     await main(process.argv[2], process.argv[3])
   } catch (error) {
     process.exitCode = 1
-    if (error instanceof RunFailure) {
-      console.error(error.message)
+    if (error instanceof RunFailure || error instanceof ApprovalError) {
+      const afterPush = ['create', 'update'].includes(process.argv[2])
+      const code = error instanceof RunFailure ? error.code : afterPush ? 'approval_after_push' : 'approval'
+      console.error(error instanceof RunFailure ? error.message : 'Не удалось проверить согласование или блок тикетов.')
       try {
-        appendFileSync(process.env.GITHUB_OUTPUT, `failure=${error.code}\n`)
+        appendFileSync(process.env.GITHUB_OUTPUT, `failure=${code}\n`)
       } catch {
         console.warn('Не удалось передать причину сбоя в шаг ответа.')
       }

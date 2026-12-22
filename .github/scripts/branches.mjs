@@ -1,6 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { comparisonResult, description, publicationFor, subject, updatedDescription, validatePublication } from './publication.mjs'
+import {
+  ApprovalError, comparisonResult, description, githubTime, publicationFor, subject, updatedDescription,
+  validateApproval, validatePublication,
+} from './publication.mjs'
 
 export function stagedPatch(cwd, attachment) {
   // A broad git add could capture the temporary --file attachment before cleanup.
@@ -17,6 +20,18 @@ async function get(path) {
   })
   if (!response.ok) throw new Error('Cannot verify branch')
   return response.json()
+}
+
+async function verifyApproval(task, info) {
+  if (!info.specification) return info
+  validateApproval(task, info.approval)
+  const id = info.approval.split('#issuecomment-')[1]
+  const comment = await get('issues/comments/' + id).catch(() => { throw new ApprovalError() })
+  if (!Number.isSafeInteger(comment?.id) || String(comment.id) !== id || comment.html_url !== info.approval ||
+      comment.user?.type !== 'User' || comment.user.login !== process.env.GITHUB_REPOSITORY_OWNER ||
+      typeof comment.body !== 'string' || !comment.body.trim() ||
+      !githubTime(comment.updated_at) || comment.updated_at >= task.requestedAt) throw new ApprovalError()
+  return { ...info, approvalUpdatedAt: comment.updated_at }
 }
 
 function issueBranch(task) {
@@ -54,8 +69,8 @@ async function verifyMaster(task) {
   if (!source || source.sha !== process.env.BASE_SHA) throw new Error('Changed master')
 }
 
-export async function commitChanges(task, target, cwd, date, mode) {
-  if (!date) throw new Error('Missing comment date')
+export async function commitChanges(task, target, cwd, mode) {
+  const date = task.requestedAt
   const patch = join(process.env.RUNNER_TEMP, 'edits', 'changes.patch')
   const name = 'opencode-agent'
   const email = 'opencode-agent@users.noreply.github.com'
@@ -71,16 +86,13 @@ export async function commitChanges(task, target, cwd, date, mode) {
   // Only the read-only check runner needs the patched files in its working tree.
   git('apply', mode === 'prepare' ? '--index' : '--cached', patch)
   validatePublication(task, info, git('diff', '--cached', '--no-renames', '--name-only', '-z').split('\0'))
+  if (!date) throw new Error('Missing comment date')
   git('commit', '-m', subject(task, target.branch, info))
   const sha = git('rev-parse', 'HEAD')
   if (mode === 'prepare') return { sha, comparison: info.comparison !== null }
   if (mode !== 'push' || sha !== process.env.CHECKED_SHA) throw new Error('Unchecked commit')
-  if (!task.pr && info.approval) {
-    const comment = await get('issues/comments/' + info.approval.split('#issuecomment-')[1])
-    if (comment.html_url !== info.approval || comment.user?.type !== 'User' ||
-        comment.user.login !== process.env.GITHUB_REPOSITORY_OWNER) throw new Error('Invalid approval')
-  }
-  if (task.pr) updatedDescription(task, info, target.body)
+  const verified = await verifyApproval(task, info)
+  if (task.pr) updatedDescription(task, verified, target.body)
   else await verifyMaster(task)
   // Compare-and-swap: refuse even a deletion or a new branch appearing after verification.
   const ref = `refs/heads/${target.branch}`
@@ -95,7 +107,7 @@ export async function createPullRequest(task, commentId) {
   if (live.ref !== 'refs/heads/' + BRANCH || live.object.sha !== process.env.CHECKED_SHA) {
     throw new Error('Changed PR source')
   }
-  const info = publicationFor()
+  const info = await verifyApproval(task, publicationFor())
   await verifyMaster(task)
   return execFileSync('gh', [
     'pr', 'create', '--repo', GITHUB_REPOSITORY, '--base', 'master', '--head', BRANCH,
@@ -108,7 +120,8 @@ export async function updatePullRequest(task) {
   if (!task.pr) throw new Error('Expected PR')
   const target = await targetFor(task)
   if (!target || target.sha !== CHECKED_SHA || target.branch !== BRANCH) throw new Error('Changed PR head')
-  const body = updatedDescription(task, publicationFor(), target.body)
+  const info = await verifyApproval(task, publicationFor())
+  const body = updatedDescription(task, info, target.body)
   const latest = await pullRequest(task.number)
   if (latest?.state !== 'open' || latest.head.sha !== CHECKED_SHA || latest.head.ref !== BRANCH ||
       latest.head.repo?.full_name !== GITHUB_REPOSITORY || latest.body !== target.body) throw new Error('Changed PR')

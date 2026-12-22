@@ -35,6 +35,22 @@ function requiresComparison(message, paths) {
   })
 }
 
+export class ApprovalError extends Error {}
+
+export function githubTime(value) {
+  return typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value.slice(0, -1) + '.000Z'
+}
+
+export function validateApproval(task, approval) {
+  const prefix = 'https://github.com/' + process.env.GITHUB_REPOSITORY + '/issues/'
+  if (!githubTime(task.requestedAt) || !text(approval) || !approval.startsWith(prefix) ||
+      !/^[1-9]\d*#issuecomment-[1-9]\d*$/.test(approval.slice(prefix.length))) throw new ApprovalError()
+  if (task.pr) return
+  const links = task.request.split(/\s+/).filter(word => word.includes('#issuecomment-'))
+  if (links.length !== 1 || links[0].replace(/[.,;:!?]$/, '') !== approval) throw new ApprovalError()
+}
+
 export function validatePublication(task, info, paths) {
   const { message, comparison, reason, specification, tickets, approval, closes } = info
   if (![message, info.review, info.risk, info.affected, info.coverage, info.revert, info.recovery, info.data].every(text) ||
@@ -52,10 +68,8 @@ export function validatePublication(task, info, paths) {
   const source = sourceIssue(task, process.env.BRANCH, info)
   const linked = new Set([source])
   if (task.pr || /\bimplement-spec\b/i.test(task.request) || specification != null || approval || tickets?.length) {
-    const prefix = 'https://github.com/' + process.env.GITHUB_REPOSITORY + '/issues/'
-    if (!number(specification) || !text(approval) || !approval.startsWith(prefix) ||
-        !/^[1-9]\d*#issuecomment-[1-9]\d*$/.test(approval.slice(prefix.length)) ||
-        !Array.isArray(tickets) || !tickets.length) throw new Error('Missing specification or approval')
+    validateApproval(task, approval)
+    if (!number(specification) || !Array.isArray(tickets) || !tickets.length) throw new Error('Missing specification or tickets')
     linked.add(specification)
     for (const ticket of tickets) {
       if (!number(ticket.number) || linked.has(ticket.number) || !text(ticket.result)) throw new Error('Invalid ticket')
@@ -82,7 +96,7 @@ export function subject(task, branch, info) {
 // Bind the rendered block to the original scope. A checksum detects edits, not authorship.
 function ticketDigest(source, info, contents) {
   const numbers = info.tickets.map(ticket => ticket.number).sort((a, b) => a - b)
-  const scope = [source, info.specification, info.approval, numbers]
+  const scope = [source, info.specification, info.approval, info.approvalUpdatedAt, numbers]
   return createHash('sha256').update(JSON.stringify(scope)).update(contents).digest('hex')
 }
 
@@ -100,7 +114,7 @@ export function updatedDescription(task, info, body = '') {
     const block = /^<!-- opencode:results ([0-9a-f]{64}) -->\r?\n([\s\S]*?)\r?\n<!-- \/opencode:results -->$/m.exec(body)
     if (!block || body.split('opencode:results').length !== 3 ||
         ticketDigest(source, info, block[2].replaceAll('\r\n', '\n')) !== block[1]) {
-      throw new Error('Missing or changed ticket results')
+      throw new ApprovalError('Missing or changed ticket results')
     }
     body = body.replace(block[0], () => ticketBlock(source, info))
   }

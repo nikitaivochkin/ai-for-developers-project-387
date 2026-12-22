@@ -56,3 +56,17 @@ test('an outdated line comment supplies its original position and diff to the de
   assert.match(prompt, /"path":"backend\/main.py","line":42/)
   assert.match(prompt, /-removed/)
 })
+
+test('the implement-spec prompt uses the original command as its approval cutoff', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json([]))
+  const request = 'implement-spec #13 https://github.com/octocat/calendar/issues/42#issuecomment-8'
+  const prompt = await promptFor({ ...task, request }, {
+    issue: { number: 42, body: 'Согласовано позже' },
+    comment: { ...comment, updated_at: '2026-12-20T13:00:00Z', body: '/oc ' + request },
+  })
+  assert.ok(prompt.includes(comment.created_at))
+  assert.doesNotMatch(prompt, /2026-12-20T13:00:00Z/)
+  assert.match(prompt, /updated_at.*строго раньше/)
+  assert.match(prompt, /отдельным URL без разметки Markdown/)
+  assert.ok(prompt.endsWith(request))
+})

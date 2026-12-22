@@ -10,8 +10,12 @@ import { fileURLToPath } from 'node:url'
 const repository = 'octocat/calendar'
 const head = { repo: { full_name: repository }, ref: 'feat/update', sha: 'a'.repeat(40) }
 const comment = { id: 83, created_at: '2026-12-20T12:30:00Z', user: { login: 'octocat', type: 'User' }, body: '/oc update' }
-const issue = { action: 'created', issue: { number: 12 }, comment }
-const general = { ...issue, issue: { number: 12, pull_request: {} } }
+const approval = 'https://github.com/octocat/calendar/issues/12#issuecomment-100'
+const issue = {
+  action: 'created', issue: { number: 12 },
+  comment: { ...comment, body: '/oc implement-spec #13 по согласованию ' + approval + '. Выполни #14 и #15' },
+}
+const general = { ...issue, comment, issue: { number: 12, pull_request: {} } }
 const review = {
   action: 'created', pull_request: { number: 12, head }, comment: { ...comment, in_reply_to_id: 81 },
 }
@@ -43,6 +47,15 @@ function runner(t, event) {
         const sha = approvalRead && data.pull?.afterApproval || data.master
         return Response.json({ ref: 'refs/heads/master', object: { sha } })
       }
+      if (url.endsWith('/issues/comments/100')) {
+        approvalRead = true
+        if (data.pull?.unavailable) return new Response('fixture-key', { status: data.pull.unavailable })
+        return Response.json({
+          id: 100, html_url: '${approval}', body: 'Согласовано',
+          created_at: '2026-12-20T12:00:00Z', updated_at: '2026-12-20T12:10:00Z',
+          user: { login: 'octocat', type: 'User' }, ...data.pull?.approval,
+        })
+      }
       if (options.headers.Authorization !== 'Bearer actions-token') throw new Error('wrong token')
       const pullUrl = 'https://api.github.com/repos/octocat/calendar/pulls/' + (data.pull?.number ?? 12)
       if (options.method === 'PATCH' && url === pullUrl) {
@@ -64,13 +77,6 @@ function runner(t, event) {
           name: 'session / agent', conclusion: 'cancelled',
           steps: [{ name: 'OpenCode admission', conclusion: 'success' }] }
         return Response.json({ total_count: 1, jobs: [job] })
-      }
-      if (url.endsWith('/issues/comments/100')) {
-        approvalRead = true
-        return Response.json({
-          html_url: 'https://github.com/octocat/calendar/issues/12#issuecomment-100',
-          user: { login: data.pull?.approver ?? 'octocat', type: 'User' },
-        })
       }
       if (url.includes('/comments?')) return Response.json([])
       if (url === pullUrl) {
@@ -176,7 +182,7 @@ const details = {
 const revision = { ...details, sourceIssue: 7 }
 const publication = {
   ...details,
-  specification: 13, approval: 'https://github.com/octocat/calendar/issues/12#issuecomment-100',
+  specification: 13, approval,
   tickets: [{ number: 14, result: 'Уточнены правила записи' }, { number: 15, result: 'Осталось проверить миграцию' }],
   closes: [14],
 }
@@ -516,12 +522,65 @@ test('an exhausted PR still reports its last head after the branch was deleted',
   assert.match(body, /limit_exhausted/)
 })
 
+function approvalReply({ env, step, cwd }, result, { afterPush, revision } = {}) {
+  assert.equal(result.status, 1)
+  env.AGENT_OUTCOME = 'failure'
+  env.GH_TOKEN = 'actions-token'
+  env.ANSWER = Buffer.from('Ready').toString('base64')
+  env.RUN_FAILURE = result.output.match(/^failure=(\w+)$/m)?.[1]
+  const reply = step('reply')
+  assert.equal(reply.status, 0)
+  const { body } = JSON.parse(readFileSync(join(cwd, 'replies')))
+  assert.match(body, revision ? /вручную.*согласование.*блок/i : /подтвердите.*согласование.*новой командой/i)
+  assert.match(body, afterPush ? /ветка уже отправлена/i : /ветка не отправлена/i)
+  assert.match(body, /actions\/runs\/481/)
+  assert.doesNotMatch(body + result.stderr + result.stdout, /Ready|fixture-key|actions-token|pr-token/)
+}
+
+test('an ordinary issue command without a specification still publishes without an approval link', t => {
+  const fixture = checkout(t, issue)
+  const { env, step, git, cwd, github } = fixture
+  writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({ ...issue, comment }))
+  checkedPatch(fixture, { ...details, closes: [12] })
+  github({ unavailable: 404 }, env.BASE_SHA)
+  assert.equal(step('push', 'send').status, 0)
+  assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH), env.CHECKED_SHA)
+  github({ unavailable: 404 }, env.CHECKED_SHA, undefined, env.BASE_SHA)
+  env.GH_TOKEN = 'pr-token'
+  writeFileSync(join(cwd, 'gh'), '#!/bin/sh\necho "$@" > gh-call\n', { mode: 0o700 })
+  assert.equal(step('create').status, 0)
+  assert.match(readFileSync(join(cwd, 'gh-call'), 'utf8'), /issues\/12#issuecomment-83/)
+})
+
+test('an issue publication requires the one exact approval URL in the owner command', t => {
+  const fixture = checkout(t, issue)
+  const { env, git, step } = fixture
+  patchFor(fixture)
+  const other = approval.replace('/12#', '/99#')
+  for (const [i, link] of [
+    other, '', approval + '0', 'https://example.org/?url=' + approval, approval + '/other',
+    approval + ' ' + other, approval + ' ' + approval, approval.replace('octocat', 'other'),
+    'https://example.org/?url=(' + approval + ')', approval + ', ' + other + '?extra',
+  ].entries()) {
+    const candidate = 'candidate-' + i
+    git('clone', 'origin', candidate)
+    writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({
+      ...issue, comment: { ...comment, body: '/oc implement-spec #13 ' + link },
+    }))
+    const result = step('prepare', candidate)
+    assert.equal(result.status, 1, link)
+    if (i === 0) {
+      env.CHECK_OUTCOME = 'failure'
+      approvalReply(fixture, result)
+    }
+    assert.equal(git('-C', candidate, 'rev-parse', 'HEAD'), env.BASE_SHA)
+  }
+  assert.equal(git('-C', 'origin', 'branch', '--list', env.BRANCH), '')
+})
+
 test('preparation rejects incomplete results, arbitrary closing links and missing comparisons', t => {
   const fixture = checkout(t, issue)
   const { cwd, env, git, step } = fixture
-  writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({
-    ...issue, comment: { ...comment, body: '/oc implement-spec #13' },
-  }))
   patchFor(fixture)
   const path = join(cwd, 'edits', 'publication.json')
   let index = 0
@@ -573,13 +632,30 @@ test('substituting the PR evidence without changing the commit stops the push', 
 })
 
 
-test('an approval written by another user cannot authorize a specification PR', t => {
+test('an edited, ambiguous, missing or invalid approval stops the push', t => {
   const fixture = checkout(t, issue)
   const { github, env, step, git } = fixture
   checkedPatch(fixture)
-  github({ approver: 'foreign' }, env.BASE_SHA)
-  assert.equal(step('push', 'send').status, 1)
-  assert.equal(git('-C', 'origin', 'branch', '--list', env.BRANCH), '')
+  for (const [i, response] of [
+    { approval: { updated_at: '2026-12-20T12:30:01Z', body: 'Отзываю согласование' } },
+    { approval: { updated_at: comment.created_at } },
+    { approval: { updated_at: null } },
+    { approval: { updated_at: '2026-02-30T12:00:00Z' } },
+    { approval: { html_url: approval.replace('/12#', '/99#') } },
+    { approval: { id: 101 } },
+    { approval: { user: { login: 'foreign', type: 'User' } } },
+    { approval: { body: '  ' } }, { approval: { body: null } },
+    { unavailable: 404 }, { unavailable: 503 },
+  ].entries()) {
+    github(response, env.BASE_SHA)
+    const target = 'send-' + i
+    git('clone', 'origin', target)
+    const result = step('push', target)
+    assert.equal(result.status, 1, JSON.stringify(response))
+    if (response.unavailable === 503) approvalReply(fixture, result)
+    assert.equal(git('-C', 'origin', 'branch', '--list', env.BRANCH), '')
+    assert.doesNotMatch(result.stdout + result.stderr, /fixture-key|actions-token/)
+  }
 })
 
 test('both PR command types append evidence to the latest owner text for the checked head only', t => {
@@ -644,6 +720,20 @@ test('master advancing during approval verification stops the issue branch push'
   github({ afterApproval: head.sha }, env.BASE_SHA)
   assert.equal(step('push', 'send').status, 1)
   assert.equal(git('-C', 'origin', 'branch', '--list', env.BRANCH), '')
+})
+
+test('revocation after the push stops PR creation and leaves the branch for inspection', t => {
+  const fixture = checkout(t, issue)
+  const { cwd, env, git, github, step } = fixture
+  checkedPatch(fixture)
+  assert.equal(step('push', 'send').status, 0)
+  github({ approval: { updated_at: '2026-12-20T12:30:01Z' } }, env.CHECKED_SHA, undefined, env.BASE_SHA)
+  env.GH_TOKEN = 'pr-token'
+  writeFileSync(join(cwd, 'gh'), '#!/bin/sh\ntouch gh-call\n', { mode: 0o700 })
+  const result = step('create')
+  approvalReply(fixture, result, { afterPush: true })
+  assert.equal(existsSync(join(cwd, 'gh-call')), false)
+  assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH), env.CHECKED_SHA)
 })
 
 test('master advancing after the issue push stops PR creation', t => {
@@ -718,13 +808,17 @@ function initialDescription(t) {
 }
 
 function ticketRevision(t, body, changes = {}) {
-  const fixture = checkout(t, { ...general, issue: { number: 18, pull_request: {} } }, 'opencode/issue-12-481')
+  const fixture = checkout(t, {
+    ...general, issue: { number: 18, pull_request: {} }, comment: { ...comment, created_at: '2026-12-20T13:00:00Z' },
+  }, 'opencode/issue-12-481')
   const { env, github } = fixture
   checkedPatch(fixture, {
     ...publication, closes: [13, 15],
     tickets: [publication.tickets[0], { number: 15, result: 'Миграция проверена' }], ...changes,
   })
-  const refresh = sha => github({ number: 18, state: 'open', head: { ...head, ref: env.BRANCH, sha }, body }, sha)
+  const refresh = (sha, approval) => github({
+    number: 18, state: 'open', head: { ...head, ref: env.BRANCH, sha }, body, approval,
+  }, sha)
   refresh(env.BASE_SHA)
   return { ...fixture, refresh }
 }
@@ -744,10 +838,27 @@ test('a completed ticket updates only generated results and selective closing li
     original.slice(original.indexOf('## Риск')), env.CHECKED_SHA]) assert.ok(updated.includes(text))
 })
 
+test('a ticket revision requires the original approval version before push and before PATCH', t => {
+  const original = initialDescription(t)
+  // This edit predates the new PR command. Checking only against that command would accept it.
+  const revoked = { updated_at: '2026-12-20T12:45:00Z' }
+  const before = ticketRevision(t, original)
+  before.refresh(before.env.BASE_SHA, revoked)
+  approvalReply(before, before.step('push', 'send'), { revision: true })
+  assert.equal(before.git('-C', 'origin', 'rev-parse', before.env.BRANCH), before.env.BASE_SHA)
+
+  const after = ticketRevision(t, original)
+  assert.equal(after.step('push', 'send').status, 0)
+  after.refresh(after.env.CHECKED_SHA, revoked)
+  approvalReply(after, after.step('update'), { afterPush: true, revision: true })
+  assert.equal(existsSync(join(after.cwd, 'updates')), false)
+})
+
 test('ambiguous or owner-edited results and different ticket sets stop publication', t => {
   const original = initialDescription(t)
   for (const [body, changes] of [
     ['Описание владельца'], [original + '\n' + original],
+    [original, { approval: approval.replace('/12#', '/99#') }],
     [original.replace('Осталось проверить миграцию', 'Уточнение владельца')],
     [original, { tickets: [{ number: 18, result: 'Другой тикет' }], closes: [18] }],
   ]) {
