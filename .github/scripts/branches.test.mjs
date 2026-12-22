@@ -238,18 +238,23 @@ test('without a successful check SHA no staged changes can reach the remote', t 
   assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH), env.BASE_SHA)
 })
 
-function checkedPatch(fixture, info) {
+function preparePatch(fixture, info) {
   const { env, git, step } = fixture
   patchFor(fixture, info)
   git('clone', 'origin', 'candidate')
   const result = step('prepare', 'candidate')
-  assert.equal(result.status, 0)
+  if (result.status !== 0) return result
   env.CHECK_ATTEMPT = '2'
   env.CHECKED_SHA = git('-C', 'candidate', 'rev-parse', 'HEAD')
   env.CHECKED_EDITS = result.output.match(/^edits=(.+)$/m)[1]
   assert.ok(result.output.includes('sha=' + env.CHECKED_SHA + '\n'))
   assert.equal(git('-C', 'candidate', 'status', '--short'), '')
   assert.equal(readFileSync(join(fixture.cwd, 'candidate', 'README.md'), 'utf8'), 'updated\n')
+  return result
+}
+
+function checkedPatch(fixture, info) {
+  assert.equal(preparePatch(fixture, info).status, 0)
 }
 
 test('a modified patch between checks and publication cannot reach the remote', t => {
@@ -532,6 +537,7 @@ function approvalReply({ env, step, cwd }, result, { afterPush, revision } = {})
   assert.equal(reply.status, 0)
   const { body } = JSON.parse(readFileSync(join(cwd, 'replies')))
   assert.match(body, revision ? /вручную.*согласование.*блок/i : /подтвердите.*согласование.*новой командой/i)
+  if (!revision) assert.match(body, /исходном обращении или спецификации/i)
   assert.match(body, afterPush ? /ветка уже отправлена/i : /ветка не отправлена/i)
   assert.match(body, /actions\/runs\/481/)
   assert.doesNotMatch(body + result.stderr + result.stdout, /Ready|fixture-key|actions-token|pr-token/)
@@ -550,6 +556,40 @@ test('an ordinary issue command without a specification still publishes without 
   writeFileSync(join(cwd, 'gh'), '#!/bin/sh\necho "$@" > gh-call\n', { mode: 0o700 })
   assert.equal(step('create').status, 0)
   assert.match(readFileSync(join(cwd, 'gh-call'), 'utf8'), /issues\/12#issuecomment-83/)
+})
+
+function issueWithApproval(t, link) {
+  const fixture = checkout(t, issue)
+  writeFileSync(fixture.env.GITHUB_EVENT_PATH, JSON.stringify({
+    ...issue, comment: { ...comment, body: '/oc implement-spec #13 ' + link },
+  }))
+  fixture.github({ approval: { html_url: link } }, fixture.env.BASE_SHA)
+  return fixture
+}
+
+test('an exact owner link from unrelated issue #999 cannot authorize publication for #12 and #13', t => {
+  const link = 'https://github.com/octocat/calendar/issues/999#issuecomment-100'
+  const fixture = issueWithApproval(t, link)
+  const { env, git, step } = fixture
+  const result = preparePatch(fixture, { ...publication, approval: link })
+  if (result.status === 0) step('push', 'send')
+  assert.equal(git('-C', 'origin', 'branch', '--list', env.BRANCH), '')
+  approvalReply(fixture, result)
+})
+
+test('approval on either the source issue #12 or specification #13 allows publication', t => {
+  for (const link of [approval, 'https://github.com/octocat/calendar/issues/13#issuecomment-100']) {
+    const fixture = issueWithApproval(t, link)
+    const { env, git, step } = fixture
+    checkedPatch(fixture, { ...publication, approval: link })
+    assert.equal(step('push', 'send').status, 0, link)
+    assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH), env.CHECKED_SHA)
+  }
+})
+
+test('a ticket revision cannot use the PR number instead of the source issue for approval', t => {
+  const fixture = checkout(t, general, 'opencode/issue-9-361')
+  approvalReply(fixture, preparePatch(fixture, publication), { revision: true })
 })
 
 test('an issue publication requires the one exact approval URL in the owner command', t => {
@@ -858,14 +898,16 @@ test('ambiguous or owner-edited results and different ticket sets stop publicati
   const original = initialDescription(t)
   for (const [body, changes] of [
     ['Описание владельца'], [original + '\n' + original],
-    [original, { approval: approval.replace('/12#', '/99#') }],
+    [original, { approval: approval.replace('/12#', '/13#') }],
     [original.replace('Осталось проверить миграцию', 'Уточнение владельца')],
     [original, { tickets: [{ number: 18, result: 'Другой тикет' }], closes: [18] }],
   ]) {
     const { cwd, env, step, git, refresh } = ticketRevision(t, body, changes)
+    const comment = changes?.approval && { html_url: changes.approval }
+    refresh(env.BASE_SHA, comment)
     assert.equal(step('push', 'send').status, 1)
     assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH), env.BASE_SHA)
-    refresh(env.CHECKED_SHA)
+    refresh(env.CHECKED_SHA, comment)
     assert.equal(step('update').status, 1)
     assert.equal(existsSync(join(cwd, 'updates')), false)
   }

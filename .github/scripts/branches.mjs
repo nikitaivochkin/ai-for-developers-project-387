@@ -24,7 +24,7 @@ async function get(path) {
 
 async function verifyApproval(task, info) {
   if (!info.specification) return info
-  validateApproval(task, info.approval)
+  validateApproval(task, info)
   const id = info.approval.split('#issuecomment-')[1]
   const comment = await get('issues/comments/' + id).catch(() => { throw new ApprovalError() })
   if (!Number.isSafeInteger(comment?.id) || String(comment.id) !== id || comment.html_url !== info.approval ||

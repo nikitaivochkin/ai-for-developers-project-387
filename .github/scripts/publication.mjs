@@ -42,10 +42,13 @@ export function githubTime(value) {
     Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value.slice(0, -1) + '.000Z'
 }
 
-export function validateApproval(task, approval) {
+export function validateApproval(task, info) {
+  const { approval, specification } = info
   const prefix = 'https://github.com/' + process.env.GITHUB_REPOSITORY + '/issues/'
-  if (!githubTime(task.requestedAt) || !text(approval) || !approval.startsWith(prefix) ||
-      !/^[1-9]\d*#issuecomment-[1-9]\d*$/.test(approval.slice(prefix.length))) throw new ApprovalError()
+  if (!githubTime(task.requestedAt) || !text(approval) || !approval.startsWith(prefix)) throw new ApprovalError()
+  const match = /^([1-9]\d*)#issuecomment-[1-9]\d*$/.exec(approval.slice(prefix.length))
+  const source = sourceIssue(task, process.env.BRANCH, info)
+  if (!match || (match[1] !== String(source) && match[1] !== String(specification))) throw new ApprovalError()
   if (task.pr) return
   const links = task.request.split(/\s+/).filter(word => word.includes('#issuecomment-'))
   if (links.length !== 1 || links[0].replace(/[.,;:!?]$/, '') !== approval) throw new ApprovalError()
@@ -68,7 +71,7 @@ export function validatePublication(task, info, paths) {
   const source = sourceIssue(task, process.env.BRANCH, info)
   const linked = new Set([source])
   if (task.pr || /\bimplement-spec\b/i.test(task.request) || specification != null || approval || tickets?.length) {
-    validateApproval(task, approval)
+    validateApproval(task, info)
     if (!number(specification) || !Array.isArray(tickets) || !tickets.length) throw new Error('Missing specification or tickets')
     linked.add(specification)
     for (const ticket of tickets) {
