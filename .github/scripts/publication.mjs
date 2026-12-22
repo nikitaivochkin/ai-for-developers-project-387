@@ -24,6 +24,17 @@ function text(value) {
     !/[\x00-\x1f]|\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b:?\s*(?:#|https?:|[\w.-]+\/[\w.-]+#)/i.test(value)
 }
 
+function requiresComparison(message, paths) {
+  if (/^(feat|fix)\b/.test(message) || /^[^:]+!:/.test(message)) return true
+  if (/^(refactor|style)\b/.test(message)) return false
+  return paths.some(path => {
+    if (!/^(api|backend|frontend)\//.test(path) || /^(backend|frontend)\/tests\//.test(path)) return false
+    if (/^docs\b/.test(message) && /(?:\/README|\.(?:md|markdown|rst|adoc|txt))$/i.test(path)) return false
+    if (/^test\b/.test(message) && /\.(test|spec)\.[jt]sx?$/.test(path)) return false
+    return true
+  })
+}
+
 export function validatePublication(task, info, paths) {
   const { message, comparison, reason, specification, tickets, approval, closes } = info
   if (![message, info.review, info.risk, info.affected, info.coverage, info.revert, info.recovery, info.data].every(text) ||
@@ -31,8 +42,7 @@ export function validatePublication(task, info, paths) {
       message.length > 180 || /#\d/.test(message)) throw new Error('Invalid publication details')
 
   if (comparison === null) {
-    const runtime = paths.some(path => /^(?:api\/|backend\/(?!tests\/)|frontend\/(?!tests\/))/.test(path))
-    if (runtime || /^(feat|fix)\b/.test(message) || !text(reason)) throw new Error('Comparison required')
+    if (!text(reason) || requiresComparison(message, paths)) throw new Error('Comparison required')
   } else if (!['feature', 'fix'].includes(comparison?.kind) ||
       (/^fix\b/.test(message) && comparison.kind !== 'fix')) {
     throw new Error('Invalid comparison')

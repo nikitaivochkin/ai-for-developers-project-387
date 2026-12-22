@@ -528,7 +528,7 @@ test('preparation rejects incomplete results, arbitrary closing links and missin
   for (const invalid of [
     { message: 'обновления' }, { message: 'docs: change\nCloses #18' },
     { message: 'docs: test (#999)' }, { message: 'feat(ui)!: новое поведение' },
-    { message: 'fix: исправить ошибку' }, { comparison: undefined }, { reason: '' },
+    { message: 'refactor(api)!: удалить старые поля' }, { message: 'fix: исправить ошибку' }, { comparison: undefined }, { reason: '' },
     { affected: '' }, { coverage: ' ' }, { review: null }, { recovery: undefined }, { data: '' },
     { approval: 'https://github.com/other/calendar/issues/12#issuecomment-100' },
     { specification: null }, { tickets: [] }, { closes: [14, 16] },
@@ -757,5 +757,31 @@ test('ambiguous or owner-edited results and different ticket sets stop publicati
     refresh(env.CHECKED_SHA)
     assert.equal(step('update').status, 1)
     assert.equal(existsSync(join(cwd, 'updates')), false)
+  }
+})
+
+test('documented non-behavioral edits can skip comparison within application directories', t => {
+  const fixture = checkout(t, issue)
+  const { cwd, git, step } = fixture
+  patchFor(fixture)
+  for (const [type, file, reason] of [
+    ['docs', 'backend/README.md', 'Только инструкция по запуску'],
+    ['docs', 'api/contract.rst', 'Только описание контракта'],
+    ['test', 'frontend/App.test.tsx', 'Только тест компонента'],
+    ['refactor', 'frontend/App.tsx', 'Переименована локальная переменная'],
+    ['style', 'backend/main.py', 'Изменены только отступы'],
+  ]) {
+    mkdirSync(join(cwd, 'work', file.split('/')[0]), { recursive: true })
+    writeFileSync(join(cwd, 'work', file), 'updated\n')
+    git('-C', 'work', 'add', file)
+    const patch = git('-C', 'work', 'diff', '--cached', '--', file)
+    writeFileSync(join(cwd, 'edits', 'changes.patch'), patch + '\n')
+    const info = { ...publication, message: type + ': ' + reason, reason }
+    writeFileSync(join(cwd, 'edits', 'publication.json'), JSON.stringify(info))
+    const candidate = type + '-' + file.split('/')[0]
+    git('clone', 'origin', candidate)
+    const prepared = step('prepare', candidate)
+    assert.equal(prepared.status, 0, file)
+    assert.doesNotMatch(prepared.output, /comparison=true/)
   }
 })
