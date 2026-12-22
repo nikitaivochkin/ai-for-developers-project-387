@@ -37,7 +37,7 @@ class ConfirmMeetingInput(BaseModel):
     start_at: datetime = Field(description="Один из стартов с шагом 15 минут. Окончание рассчитывает сервер.", alias="startAt")
     guest_name: Annotated[str, Field(strict=True)] = Field(description="После удаления пробелов по краям остаётся хотя бы один непробельный символ.", alias="guestName")
     email: StrictStr
-    topic: Optional[Annotated[str, Field(min_length=1, strict=True, max_length=200)]] = Field(default=None, description="Тема конкретной встречи. На транспорте поле необязательно, чтобы старый повтор без темы мог дойти до проверки идемпотентности; для новой записи сервер требует непустую тему.")
+    topic: Optional[Annotated[str, Field(min_length=1, strict=True)]] = Field(default=None, description="Тема конкретной встречи. На транспорте поле необязательно, чтобы старый повтор без темы мог дойти до проверки идемпотентности; для новой записи сервер требует непустую тему.")
     __properties: ClassVar[List[str]] = ["meetingTypeId", "startAt", "guestName", "email", "topic"]
 
     @field_validator('meeting_type_id')

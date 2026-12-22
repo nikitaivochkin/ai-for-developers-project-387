@@ -38,7 +38,7 @@ class UpcomingMeeting(BaseModel):
     meeting_type_name: Annotated[str, Field(strict=True)] = Field(description="После удаления пробелов по краям остаётся хотя бы один непробельный символ.", alias="meetingTypeName")
     start_at: datetime = Field(alias="startAt")
     end_at: datetime = Field(alias="endAt")
-    topic: Optional[Annotated[str, Field(min_length=1, strict=True, max_length=200)]] = Field(description="Тема встречи; null для встречи, созданной до появления темы.")
+    topic: Optional[Annotated[str, Field(min_length=1, strict=True)]] = Field(description="Тема встречи; null для встречи, созданной до появления темы.")
     guest_name: Annotated[str, Field(strict=True)] = Field(description="После удаления пробелов по краям остаётся хотя бы один непробельный символ.", alias="guestName")
     email: StrictStr
     __properties: ClassVar[List[str]] = ["id", "meetingTypeId", "meetingTypeName", "startAt", "endAt", "topic", "guestName", "email"]
