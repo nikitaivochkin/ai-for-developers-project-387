@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.9.0...v0.10.0) (2026-12-22)
+
+
+### Features
+
+* **ci:** проверять актуальность документации календаря через OpenCode ([#57](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/57)) ([#62](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/62)) ([e16fc78](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/e16fc78aad56167198ae571c25aecf37e438bce6))
+
 ## [0.9.0](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.8.0...v0.9.0) (2026-12-22)
 
 
