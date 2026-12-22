@@ -135,7 +135,7 @@ test('a comment rejected before entering the queue spends nothing', async t => {
   assert.equal(await budget(task, { ...env, OPENCODE_LIMIT_ONE_PR: '42' }), 'admitted')
 })
 
-test('review cannot spend against incomplete history or repeat an admitted release SHA', async t => {
+test('review cannot spend against incomplete history or repeat an admitted head SHA', async t => {
   const eventKey = 'a'.repeat(40)
   const review = { number: 42, role: 'review', eventKey }
   const runs = [90, 1].map(id => run(id, eventKey, 42, 'review'))

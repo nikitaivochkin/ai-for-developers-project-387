@@ -133,18 +133,17 @@ mise exec -- node --test .github/scripts/{budget,branches,opencode,opencode-work
 
 [Сигнал PR](../../.github/workflows/opencode-review-request.yml) обрабатывает
 `pull_request` при открытии, push, повторном открытии и готовности к ревью.
-У него нет checkout, прав и ключей. Через `workflow_run` запускается
-[ревью](../../.github/workflows/opencode-review.yml) на коммите основной ветки.
-Из сигнала нужны только метаданные GitHub. Не загружайте артефакты PR.
-[Release Please](../../.github/workflows/release-please.yml) также вызывает
-`workflow_dispatch` на `master` с номером и head SHA релизного PR, поскольку
-создание PR через `GITHUB_TOKEN` может не запустить обычную цепочку.
+Задание `request` пропускает черновики, форки и PR с автором, отличным от
+владельца репозитория. У него нет checkout, прав и ключей. Единственный вход
+[ревью](../../.github/workflows/opencode-review.yml) — `workflow_run` на коммите
+основной ветки. Из сигнала нужны только метаданные GitHub. Не загружайте артефакты PR.
 
-1. В [контроллере](../../.github/scripts/review.mjs) задание `authorize` сверяет
-   по API открытый PR, готовность, репозиторий ветки и SHA. Подходит автор-владелец
-   или `github-actions[bot]` (ID 41898282) с меткой `autorelease: pending` из
-   `release-please--branches--master` в `master`. Ручной dispatch допускает только
-   такой релизный PR. У `authorize` только чтение кода и PR.
+1. В [контроллере](../../.github/scripts/review.mjs) задание `authorize` заново
+   запрашивает PR по API. Проверяет номер, открытое состояние, готовность,
+   репозитории обеих веток и head SHA. Автором должен быть владелец (`User`),
+   в том числе при публикации через `AGENT_GITHUB_TOKEN`. Ветка
+   `release-please--branches--master` исключена даже для владельца. Заголовок
+   и метки на допуск не влияют. У `authorize` только чтение кода и PR.
 2. Очередь по паре PR и SHA удерживает повтор до окончания публикации.
    Задания `authorize` для одного PR сверяют head по очереди. Новый SHA отменяет
    старый `analyze` по номеру PR. Re-run ждёт окончания активного анализа,
@@ -173,16 +172,30 @@ mise exec -- node --test .github/scripts/{budget,branches,opencode,opencode-work
    комментария и проверка SHA в API не атомарны. Всегда сверяйте SHA в ответе.
 
 Если запуска нет, проверьте конфликт слияния, ожидание подтверждения Actions,
-автора, ветку и наличие номера PR в событии `workflow_run`. Для релиза откройте
-`review-release-pr`. При пропуске публикации проверьте отмену, маркер и новый
-head. [Коды остановки](../../README.md#запуски-и-расход) общие с ручной сессией.
+автора, ветку и наличие номера PR в событии `workflow_run`. При пропуске
+публикации проверьте отмену, маркер и новый head.
+[Коды остановки](../../README.md#запуски-и-расход) общие с ручной сессией.
 Повторяйте только `publish`, если готовый результат не дошёл до GitHub.
 
 До слияния владелец проверяет полномочия и доступ к секретам. Локально выполните
-`mise exec -- node --test .github/scripts/{review,budget,opencode-workflows,opencode}.test.mjs`.
+`mise exec -- node --test .github/scripts/{review,opencode-workflows,budget,publish-release,opencode}.test.mjs`.
 После слияния на следующем инфраструктурном PR и на продуктовом PR агента
-сверьте комментарии до и после push с обоими SHA. На релизном PR проверьте
-один допуск и один комментарий для общего SHA двух сигналов.
+сверьте комментарии до и после push с обоими SHA. Для релизного PR
+проверьте следующее при ближайшем обновлении, открытии или повторном открытии.
+
+1. Запишите номер PR, время события и полный head SHA. При создании или обновлении
+   [Release Please](../../.github/workflows/release-please.yml) запускает только
+   **Project checks** через `check-release-pr`. Найдите запуск командой
+   `gh run list --workflow check.yml --commit <SHA>`. Сверьте SHA, успех `check`
+   и пропуск `publish` по [ADR 0010](../adr/0010-release-verified-commit.md).
+2. Сигнал **OpenCode review request** может отсутствовать или пропустить задание.
+   В Actions ищите **OpenCode review #<номер> <SHA>** по имени запуска за это
+   время. Сам workflow ревью выполняется на SHA основной ветки. Если запуск
+   есть, во всех попытках должно быть ноль успешных **OpenCode admission**
+   и ни одного вызова **Run OpenCode**.
+3. Проверьте, что после события в PR нет новых комментариев с маркером
+   `<!-- opencode-review <SHA>`, включая сообщения об ошибках. При повторном
+   открытии на том же SHA учитывайте время старых комментариев и запусков.
 
 ### 3. Публикация PR и доказательства
 

@@ -50,42 +50,76 @@ function setup(t) {
   return { data, env, step, cwd, writes }
 }
 
-test('only live owner heads and the GitHub Actions release PR can reach the model queue', async t => {
-  const { data, step, env } = setup(t)
-  for (const pr of [pull, releasePR]) {
-    data['pulls/42'] = pr
-    assert.deepEqual(await step('authorize'), { eligible: 'true' })
-  }
+test('only live owner heads outside the release branch can reach the model queue', async t => {
+  const { data, step } = setup(t)
   for (const change of [
-    { draft: true }, { state: 'closed' }, { user: { ...owner, login: 'other' } },
-    { head: { ...release, repo: { full_name: 'fork/calendar' } } }, { head: pull.head },
-    { user: { ...bot, id: 7 } }, { labels: [] }, { head: { ...release, sha: 'b'.repeat(40) } },
+    { draft: true }, { state: 'closed' }, { user: { ...owner, login: 'other' } }, { user: bot },
+    { head: { ...pull.head, repo: { full_name: 'fork/calendar' } } },
+    { head: { ...pull.head, sha: 'b'.repeat(40) } }, { head: release },
   ]) {
-    data['pulls/42'] = { ...releasePR, ...change }
+    data['pulls/42'] = { ...pull, ...change }
     assert.deepEqual(await step('authorize'), {})
   }
-  env.GITHUB_EVENT_NAME = 'workflow_dispatch'
-  data['pulls/42'] = pull
-  assert.deepEqual(await step('authorize'), {})
-  data['pulls/42'] = releasePR
-  assert.deepEqual(await step('authorize'), { eligible: 'true' })
 })
 
-test('both release triggers share one charge, stale or repeated events skip admission', async t => {
+test('review no longer accepts direct dispatch even for a release PR', async t => {
   const { data, step, env } = setup(t)
+  env.GITHUB_EVENT_NAME = 'workflow_dispatch'
   data['pulls/42'] = releasePR
+  await assert.rejects(step('authorize'), /Invalid event/)
+})
+
+function reviewHistory(data) {
   const current = { id: 90, display_title: 'OpenCode review #42 ' + sha, run_attempt: 1 }
   const runs = { total_count: 1, workflow_runs: [current] }
   data['actions/workflows/opencode-review.yml/runs'] = runs
+  return runs
+}
+
+test('a release signal cannot authorize, spend a review or prepare the model', async t => {
+  const { data, step } = setup(t)
+  reviewHistory(data)
+  for (const pr of [releasePR, { ...releasePR, labels: [] }]) {
+    data['pulls/42'] = pr
+    assert.deepEqual(await step('gate'), {})
+    assert.deepEqual(await step('authorize'), {})
+    assert.deepEqual(await step('prepare'), {})
+  }
+})
+
+test('a release PR gets no reviewer comment even on a failed analysis', async t => {
+  const { data, env, step, writes } = setup(t)
+  data['pulls/42'] = releasePR
+  env.REVIEW_FAILURE = 'infra'
+  await step('publish')
+  assert.deepEqual(writes, [])
+})
+
+test('owner and agent PRs keep review even with release-like metadata', async t => {
+  const { data, step } = setup(t)
+  reviewHistory(data)
+  for (const change of [
+    {}, { head: { ...pull.head, ref: 'opencode/issue-30-90' } },
+    { title: 'chore(master): release 1.0.0' }, { labels: releasePR.labels },
+    { head: { ...pull.head, ref: release.ref + '-fix' } },
+  ]) {
+    data['pulls/42'] = { ...pull, ...change }
+    assert.deepEqual(await step('authorize'), { eligible: 'true' })
+    assert.deepEqual(await step('gate'), { decision: 'admitted' })
+  }
+})
+
+test('stale or repeated owner PR events skip admission', async t => {
+  const { data, step } = setup(t)
+  const runs = reviewHistory(data)
   assert.deepEqual(await step('gate'), { decision: 'admitted' })
-  env.GITHUB_EVENT_NAME = 'workflow_dispatch'
-  runs.workflow_runs.push({ ...current, id: 1 })
+  runs.workflow_runs.push({ ...runs.workflow_runs[0], id: 1 })
   runs.total_count++
   data['actions/runs/1/attempts/1/jobs'] = { total_count: 1, jobs: [
     { id: 5, name: 'analyze', run_id: 1, run_attempt: 1, steps: [{ name: 'OpenCode admission', conclusion: 'success' }] },
   ] }
   assert.deepEqual(await step('gate'), { decision: 'duplicate' })
-  data['pulls/42'] = { ...releasePR, draft: true }
+  data['pulls/42'] = { ...pull, draft: true }
   assert.deepEqual(await step('gate'), {})
 })
 
