@@ -48,9 +48,9 @@ function collect({ GITHUB_REPOSITORY: repository, GITHUB_SHA: sha }) {
 
 const journalMarker = '<!-- docs-audit-journal -->'
 
-class JournalFailure extends Error {
-  constructor(link, tasks) {
-    super('Не удалось подтвердить запись в журнале аудита.')
+class AuditFailure extends Error {
+  constructor(message, link, tasks = []) {
+    super(message)
     this.link = link
     this.tasks = tasks
   }
@@ -58,7 +58,7 @@ class JournalFailure extends Error {
 
 const id = value => Number.isSafeInteger(value) && value > 0
 
-function isBot(entry) {
+function isActionsBot(entry) {
   return entry.user?.type === 'Bot' && entry.user.login === 'github-actions[bot]'
 }
 
@@ -77,7 +77,7 @@ function githubReader(env) {
 async function publishedComment(read, env, number, comment, run) {
   const entry = await read('/comments/' + comment)
   const issue = `https://api.github.com/repos/${env.GITHUB_REPOSITORY}/issues/${number}`
-  if (!isBot(entry) || entry.id !== comment || entry.issue_url !== issue ||
+  if (!isActionsBot(entry) || entry.id !== comment || entry.issue_url !== issue ||
       !entry.body.split(/\r?\n/).includes(run)) throw new RunFailure('invalid')
   return entry
 }
@@ -91,15 +91,29 @@ const actions = {
   regression: 'Возможная регрессия',
 }
 
-async function verifyFindings(findings, read, env, run, blob) {
+function isJournal(issue) {
+  return !issue.pull_request && isActionsBot(issue) && issue.body?.split(/\r?\n/, 1)[0] === journalMarker
+}
+
+async function publications(read, run) {
   const issues = new Map()
   for (let page = 1; ; page++) {
     const entries = await read(`?state=all&per_page=100&page=${page}`)
     for (const issue of entries) {
-      if (!issue.pull_request) issues.set(issue.number, issue)
+      if (id(issue.number) && !issue.pull_request) issues.set(issue.number, issue)
     }
     if (entries.length < 100) break
   }
+  const published = new Set()
+  for (const issue of issues.values()) {
+    if (isActionsBot(issue) && /^<!-- docs-audit-finding:[a-z][a-z0-9.-]* -->\r?\n/.test(issue.body) &&
+        issue.body.split(/\r?\n/).includes(run)) published.add(issue.number)
+  }
+  return { issues, published }
+}
+
+async function verifyFindings(findings, read, env, run, blob) {
+  const { issues, published } = await publications(read, run)
   for (const { key, number, source, action, comment } of findings) {
     if (action === 'deferred') continue
     const issue = issues.get(number)
@@ -107,18 +121,24 @@ async function verifyFindings(findings, read, env, run, blob) {
     const matches = entry => entry.body?.split(/\r?\n/, 1)[0] === marker
     const closed = action === 'wontfix' || action === 'regression'
     if (!issue || issue.state !== (closed ? 'closed' : 'open') ||
-        (isBot(issue) && !matches(issue))) throw new RunFailure('invalid')
+        (isActionsBot(issue) && !matches(issue))) throw new RunFailure('invalid')
+    if (closed) {
+      const declined = issue.labels.some(label => label.name === 'wontfix')
+      if (action === 'wontfix' ? !declined : declined || issue.state_reason !== 'completed') {
+        throw new RunFailure('invalid')
+      }
+    }
     if (comment) await publishedComment(read, env, number, comment, run)
     if (action !== 'created') continue
     const lines = issue.body?.split(/\r?\n/)
-    const duplicate = [...issues.values()].some(other => other.number !== number && isBot(other) && matches(other))
-    if (!isBot(issue) || duplicate ||
+    const duplicate = [...issues.values()].some(other => other.number !== number && isActionsBot(other) && matches(other))
+    if (!published.delete(number) || duplicate ||
         !issue.labels.some(label => label.name === 'needs-triage') ||
-        !lines.includes(run) ||
         !lines.includes('docs-audit-' + env.GITHUB_RUN_ATTEMPT) || !issue.body.includes(blob + source)) {
       throw new RunFailure('invalid')
     }
   }
+  if (published.size) throw new RunFailure('invalid')
 }
 
 async function journalLink({ number, action, comment }, env, run, github, tasks) {
@@ -128,17 +148,16 @@ async function journalLink({ number, action, comment }, env, run, github, tasks)
   let link
   try {
     const issue = await github('/' + number)
-    if (issue.pull_request || issue.number !== number || !isBot(issue) ||
-        !issue.body?.startsWith(journalMarker)) throw new JournalFailure()
+    if (issue.number !== number || !isJournal(issue)) throw new RunFailure('invalid')
     link = `https://github.com/${env.GITHUB_REPOSITORY}/issues/${number}`
     if (action === 'unchanged') return link
     if (comment) {
       const entry = await publishedComment(github, env, number, comment, run)
-      if (!entry.body.startsWith(journalMarker)) throw new JournalFailure()
-    } else if (!issue.body.split(/\r?\n/).includes(run)) throw new JournalFailure()
+      if (!entry.body.startsWith(journalMarker)) throw new RunFailure('invalid')
+    } else if (!issue.body.split(/\r?\n/).includes(run)) throw new RunFailure('invalid')
     return comment ? `${link}#issuecomment-${comment}` : link
   } catch {
-    throw new JournalFailure(link, tasks)
+    throw new AuditFailure('Не удалось подтвердить запись в журнале аудита.', link, tasks)
   }
 }
 
@@ -151,6 +170,19 @@ function taskLink({ number, action, comment }, env) {
 async function summary(answer, env, run) {
   const report = JSON.parse(answer)
   const { complete, findings, questions } = report
+  const read = githubReader(env)
+  if (complete === false) {
+    const failure = new AuditFailure('Агент не завершил проверку или публикацию результатов.')
+    try {
+      const { issues, published } = await publications(read, run)
+      const journals = [...issues.values()].filter(isJournal)
+      if (journals.length === 1) failure.link = `https://github.com/${env.GITHUB_REPOSITORY}/issues/${journals[0].number}`
+      failure.tasks = [...published].map(number => taskLink({ number, action: 'created' }, env))
+    } catch {
+      // GitHub may still be unavailable. Keep the original failure and the run link.
+    }
+    throw failure
+  }
   const text = value => typeof value === 'string' && value.trim() && !/[\r\n]/.test(value)
   const sourcePath = /^(?:[\w-]+\/)*[\w.-]+#L[1-9]\d*(?:-L[1-9]\d*)?$/
   const json = JSON.stringify(report)
@@ -174,8 +206,7 @@ async function summary(answer, env, run) {
     keys.add(key)
   }
   const blob = `https://github.com/${env.GITHUB_REPOSITORY}/blob/${env.GITHUB_SHA}/`
-  const read = githubReader(env)
-  if (findings.length) await verifyFindings(findings, read, env, run, blob)
+  await verifyFindings(findings, read, env, run, blob)
   const tasks = findings.filter(item => item.number).map(item => taskLink(item, env))
   const journal = await journalLink(report.journal ?? {}, env, run, read, tasks)
   const blocks = [`[Журнал аудита документации](${journal})`]
@@ -235,9 +266,10 @@ gh api --method GET ${issues}/N/comments --paginate -F per_page=100 --jq '.[] | 
 оставь один комментарий с этими фактами и URL запуска на отдельной строке (action=commented).
 Смена URL запуска не добавляет фактов. Для комментария используй:
 gh api --method POST ${issues}/N/comments -f body='ТЕКСТ' --jq .id
-Закрытые задачи не переоткрывай и не комментируй. При решении wontfix сохрани отказ владельца
-(action=wontfix). Если после исправления проблема вернулась, отметь возможную регрессию в журнале
-для решения человеком (action=regression). При неясном решении задай вопрос в журнале.
+Закрытые задачи не переоткрывай и не комментируй. Метка wontfix имеет приоритет, сохрани отказ
+владельца (action=wontfix). Без неё при state_reason=completed и возврате исправленной проблемы
+отметь возможную регрессию в журнале (action=regression). При ином или неясном решении
+оставь вопрос в журнале и в questions вместо findings.
 За запуск открой не более трёх новых задач по находкам. Журнал в лимит не входит.
 Остальные новые проблемы отрази в журнале (action=deferred без номера задачи).
 После полного поиска для каждой новой проблемы в пределах лимита открой отдельную задачу (action=created):
@@ -297,10 +329,10 @@ try {
 } catch (error) {
   process.exitCode = 1
   if (mode === 'analyze') {
-    const reason = error instanceof JournalFailure || error instanceof RunFailure
+    const reason = error instanceof AuditFailure || error instanceof RunFailure
       ? error.message : 'Ошибка анализа документации.'
-    const journal = error instanceof JournalFailure && error.link ? ` · [Журнал](${error.link})` : ''
-    const tasks = error instanceof JournalFailure ? error.tasks.join('\n\n') : ''
+    const journal = error instanceof AuditFailure && error.link ? ` · [Журнал](${error.link})` : ''
+    const tasks = error instanceof AuditFailure ? error.tasks.join('\n\n') : ''
     console.error(reason)
     try {
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n### Проверка не завершена · [Запуск](${runUrl(process.env)})${journal}\n\n${reason}\n\n${tasks}\n`)

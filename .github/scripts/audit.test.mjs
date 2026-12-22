@@ -128,6 +128,11 @@ const bot = { type: 'Bot', login: 'github-actions[bot]' }
 const marker = '<!-- docs-audit-journal -->'
 const clean = { complete: true, searchComplete: true, findings: [], questions: [], journal: { number: 77, action: 'created' } }
 
+function reply(value) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value)
+  return `answer(${JSON.stringify(text)})`
+}
+
 function analyze(t, code, configure = () => {}) {
   const { cwd, env, write, step, report } = runner(t)
   assert.equal(step('collect').status, 0)
@@ -137,6 +142,7 @@ function analyze(t, code, configure = () => {}) {
   env.GITHUB_STEP_SUMMARY = join(cwd, 'summary')
   env.NODE_OPTIONS = '--import=' + join(cwd, 'usage.mjs')
   const github = {
+    [page + 1]: [],
     [issuesApi + '/77']: { number: 77, user: bot, body: marker + '\n' + runUrl + '\nРасхождений нет.' },
   }
   write('usage.mjs', `
@@ -164,7 +170,7 @@ function analyze(t, code, configure = () => {}) {
 
 for (const key of ['OPENCODE_API_KEY', 'GH_TOKEN']) {
   test('missing ' + key + ' stops the audit before starting OpenCode', t => {
-    const result = analyze(t, `answer('${JSON.stringify(clean)}')`, ({ env }) => delete env[key])
+    const result = analyze(t, reply(clean), ({ env }) => delete env[key])
     assert.equal(result.status, 1)
     assert.equal(existsSync(join(result.cwd, 'calls')), false)
   })
@@ -189,7 +195,7 @@ test('analyze grants read access to the report and reports a clean audit with us
     const file = prompt.match(/[.\\w-]*docs-audit[.\\w-]*\\.json/)?.[0]
     if (process.env.GH_TOKEN !== 'fixture-token' || !process.env.OPENCODE_API_KEY) process.exit(1)
     fs.writeFileSync('observed', fs.readFileSync(file))
-    answer('${JSON.stringify(clean)}')
+    ${reply(clean)}
   `)
   assert.equal(status, 0, log)
   assert.equal(readFileSync(join(cwd, 'observed'), 'utf8'), original)
@@ -224,7 +230,7 @@ for (const [scenario, issue] of [
   ['stale first result', { body: marker + '\n' + runUrl + '2' }],
 ]) {
   test(scenario + ' cannot substantiate a new journal entry', t => {
-    const result = analyze(t, `answer('${JSON.stringify(clean)}')`, ({ github }) => {
+    const result = analyze(t, reply(clean), ({ github }) => {
       github[issuesApi + '/77'] = issue && { ...github[issuesApi + '/77'], ...issue }
     })
     assert.equal(result.status, 1)
@@ -254,6 +260,9 @@ const publication = {
   ].join('\n'),
 }
 
+const previousRun = runUrl.replace('12345', '999')
+const olderPublication = { ...publication, body: publication.body.replace(runUrl, previousRun) }
+
 const previous = {
   user: bot, number: 77, body: marker + '\nhttps://github.com/owner/calendar/actions/runs/999/attempts/1\n' +
     'Первым шагом нужно указать день.',
@@ -261,9 +270,9 @@ const previous = {
 
 test('an unchanged journal links to the previous finding and reports only known discrepancies', t => {
   const response = { ...clean, findings: [known], journal: { number: 77, action: 'unchanged' } }
-  const { summary, status, log, cwd } = analyze(t, `answer('${JSON.stringify(response)}')`, ({ github }) => {
+  const { summary, status, log, cwd } = analyze(t, reply(response), ({ github }) => {
     github[issuesApi + '/77'] = previous
-    github[page + 1] = [publication]
+    github[page + 1] = [olderPublication]
   })
   assert.equal(status, 0, log)
   assert.match(summary, /только известные/i)
@@ -281,7 +290,7 @@ const comment = {
 }
 
 test('a resolved discrepancy links to the journal update even when the current audit is clean', t => {
-  const { status, summary, cwd, log } = analyze(t, `answer('${JSON.stringify(updated)}')`, ({ github }) => {
+  const { status, summary, cwd, log } = analyze(t, reply(updated), ({ github }) => {
     github[issuesApi + '/77'] = previous
     github[issuesApi + '/comments/88'] = comment
   })
@@ -300,7 +309,7 @@ for (const [scenario, entry] of [
   ['failed publication', null],
 ]) {
   test(scenario + ' cannot confirm an update', t => {
-    const { status, summary } = analyze(t, `answer('${JSON.stringify(updated)}')`, ({ github }) => {
+    const { status, summary } = analyze(t, reply(updated), ({ github }) => {
       github[issuesApi + '/77'] = previous
       github[issuesApi + '/comments/88'] = entry
     })
@@ -312,9 +321,9 @@ for (const [scenario, entry] of [
 }
 
 test('Summary separates supported findings from disputed cases', t => {
-  const answer = { ...clean, findings: [known], questions: ['Какая граница верна? Источники расходятся.'] }
-  const { summary, status, log } = analyze(t, `answer('${JSON.stringify(answer)}')`, ({ github }) => {
-    github[page + 1] = [publication]
+  const answer = { ...clean, findings: [known], questions: ["Какая граница верна для 'слота'? Источники расходятся."] }
+  const { summary, status, log } = analyze(t, reply(answer), ({ github }) => {
+    github[page + 1] = [olderPublication]
     github[issuesApi + '/77'].body = [marker, runUrl, finding.problem, answer.questions[0]].join('\n')
   })
   assert.equal(status, 0, log)
@@ -334,14 +343,11 @@ for (const [name, answer] of [
   ['untrusted journal link', { ...clean, journal: { number: 'https://example.org/', action: 'created' } }],
   ['leaked GitHub token', { ...clean, questions: ['fixture-token'] }],
   ['unfinished analysis', { ...clean, complete: false }],
-  ['missing sources', { ...clean, findings: [{ problem: 'Нужен день' }] }],
   ['wrong type', { ...clean, questions: '' }],
-  ['outside link', { ...clean, findings: [{ ...finding, source: '../bad#L4' }] }],
   ['leaked key', { ...clean, questions: ['fixture-key'] }],
 ]) {
   test(name + ' fails safely and preserves the original report', t => {
-    const text = typeof answer === 'string' ? answer : JSON.stringify(answer)
-    const { status, summary } = analyze(t, `answer(${JSON.stringify(text)})`)
+    const { status, summary } = analyze(t, reply(answer))
     assert.equal(status, 1)
     assert.match(summary, /проверка не завершена/i)
     assert.doesNotMatch(summary, /расхождений нет/i)
@@ -362,7 +368,7 @@ test('provider retries fail once, exposing usage and a safe diagnostic only', t 
 
 test('a new finding links the published incoming issue and journal in Summary', t => {
   const response = { ...clean, findings: [created] }
-  const { status, summary, cwd, log } = analyze(t, `answer('${JSON.stringify(response)}')`, ({ github }) => {
+  const { status, summary, cwd, log } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = [publication]
     github[issuesApi + '/77'].body = [marker, runUrl, finding.problem, issueUrl].join('\n')
   })
@@ -388,7 +394,7 @@ for (const [scenario, issue] of [
 ]) {
   test(scenario + ' cannot confirm a newly created finding', t => {
     const response = { ...clean, findings: [created] }
-    const { status, summary } = analyze(t, `answer('${JSON.stringify(response)}')`, ({ github }) => {
+    const { status, summary } = analyze(t, reply(response), ({ github }) => {
       github[page + 1] = issue ? [{ ...publication, ...issue }] : []
     })
     assert.equal(status, 1)
@@ -402,9 +408,21 @@ const human = {
 }
 const firstPage = Array.from({ length: 100 }, (_, i) => ({ number: 200 - i, pull_request: {} }))
 
+for (const [scenario, source] of [['missing source', undefined], ['outside link', '../bad#L4']]) {
+  test(scenario + ' invalidates an otherwise verified finding', t => {
+    const response = { ...clean, findings: [{ ...known, source }] }
+    const { status, summary } = analyze(t, reply(response), ({ github }) => {
+      github[page + 1] = [human]
+      github[issuesApi + '/77'].body = [marker, runUrl, finding.problem, issueUrl].join('\n')
+    })
+    assert.equal(status, 1)
+    assert.match(summary, /проверка не завершена/i)
+  })
+}
+
 test('a human report on the second page is known even when the journal is new', t => {
   const response = { ...clean, findings: [known] }
-  const { status, summary, cwd, log } = analyze(t, `answer('${JSON.stringify(response)}')`, ({ github }) => {
+  const { status, summary, cwd, log } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = firstPage
     github[page + 2] = [human]
   })
@@ -429,8 +447,8 @@ for (const [scenario, change] of [
 ]) {
   test(scenario + ' prevents a successful Summary', t => {
     const response = { ...clean, findings: [known], ...change }
-    const { status, summary } = analyze(t, `answer('${JSON.stringify(response)}')`, ({ github }) => {
-      github[page + 1] = [publication, { ...human, number: 82 }, { ...previous, state: 'open' }]
+    const { status, summary } = analyze(t, reply(response), ({ github }) => {
+      github[page + 1] = [olderPublication, { ...human, number: 82 }, { ...previous, state: 'open' }]
     })
     assert.equal(status, 1)
     assert.match(summary, /проверка не завершена/i)
@@ -439,23 +457,34 @@ for (const [scenario, change] of [
 
 test('an unreadable next page cannot substantiate a claimed match', t => {
   const response = { ...clean, findings: [known] }
-  const { status, summary } = analyze(t, `answer('${JSON.stringify(response)}')`, ({ github }) => {
+  const { status, summary } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = firstPage
   })
   assert.equal(status, 1)
   assert.match(summary, /проверка не завершена/i)
 })
 
+const declined = { ...human, state: 'closed', labels: [{ name: 'wontfix' }] }
+const completed = { ...human, number: 82, state: 'closed', state_reason: 'completed' }
+
+for (const [issue, action] of [[declined, 'regression'], [completed, 'wontfix']]) {
+  test('closed issue cannot be reported as ' + action + ' against the owner decision', t => {
+    const response = { ...clean, findings: [{ ...known, number: issue.number, action }] }
+    const { status, summary } = analyze(t, reply(response), ({ github }) => {
+      github[page + 1] = [issue]
+    })
+    assert.equal(status, 1)
+    assert.match(summary, /проверка не завершена/i)
+  })
+}
+
 test('closed findings distinguish a declined change from a possible regression', t => {
   const response = { ...clean, findings: [
     { ...known, action: 'wontfix' },
     { ...known, key: 'slot.duration', problem: 'Неверная длительность.', number: 82, action: 'regression' },
   ] }
-  const { status, summary, cwd, log } = analyze(t, `answer('${JSON.stringify(response)}')`, ({ github }) => {
-    github[page + 1] = [
-      { ...human, state: 'closed', labels: [{ name: 'wontfix' }] },
-      { ...human, number: 82, state: 'closed', state_reason: 'completed' },
-    ]
+  const { status, summary, cwd, log } = analyze(t, reply(response), ({ github }) => {
+    github[page + 1] = [declined, completed]
   })
   assert.equal(status, 0, log)
   assert.ok(summary.includes(issueUrl))
@@ -468,7 +497,7 @@ test('closed findings distinguish a declined change from a possible regression',
 
 test('new evidence links to the comment on an existing human issue', t => {
   const response = { ...clean, findings: [{ ...known, action: 'commented', comment: 99 }] }
-  const { status, summary, cwd, log } = analyze(t, `answer('${JSON.stringify(response)}')`, ({ github }) => {
+  const { status, summary, cwd, log } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = [human]
     github[issuesApi + '/comments/99'] = {
       user: bot, id: 99, issue_url: issuesApi + '/81', body: 'Новое доказательство\n' + runUrl,
@@ -482,7 +511,7 @@ test('new evidence links to the comment on an existing human issue', t => {
 
 test('a journal comment cannot substantiate publication of evidence on a finding', t => {
   const response = { ...clean, findings: [{ ...known, action: 'commented', comment: 88 }] }
-  const { status, summary } = analyze(t, `answer('${JSON.stringify(response)}')`, ({ github }) => {
+  const { status, summary } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = [human]
     github[issuesApi + '/comments/88'] = comment
   })
@@ -495,9 +524,23 @@ const publications = batch.map(({ key, number }) => ({
   ...publication, number, body: publication.body.replace('booking.select-day', key),
 }))
 
+for (const [scenario, findings] of [
+  ['all publications omitted', []],
+  ['fourth omitted', batch.slice(0, 3)],
+  ['fourth called known', [...batch.slice(0, 3), { ...batch[3], action: 'known' }]],
+]) {
+  test(scenario + ' cannot hide new issues published during this attempt', t => {
+    const { status, summary } = analyze(t, reply({ ...clean, findings }), ({ github }) => {
+      github[page + 1] = publications
+    })
+    assert.equal(status, 1)
+    assert.match(summary, /проверка не завершена/i)
+  })
+}
+
 test('the limit excludes the journal but rejects a fourth new issue', t => {
   const response = { ...clean, findings: batch }
-  const { status, summary } = analyze(t, `answer('${JSON.stringify(response)}')`, ({ github }) => {
+  const { status, summary } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = publications
   })
   assert.equal(status, 1)
@@ -507,7 +550,7 @@ test('the limit excludes the journal but rejects a fourth new issue', t => {
 test('three issues and a new journal leave overflow visible without a fabricated issue link', t => {
   const deferred = { ...finding, key: 'window', action: 'deferred', problem: 'Нет границы окна.' }
   const response = { ...clean, findings: [...batch.slice(0, 3), deferred] }
-  const { status, summary, log } = analyze(t, `answer('${JSON.stringify(response)}')`, ({ github }) => {
+  const { status, summary, log } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = publications.slice(0, 3)
     github[issuesApi + '/77'].body += '\n' + deferred.problem
   })
@@ -519,11 +562,22 @@ test('three issues and a new journal leave overflow visible without a fabricated
   assert.doesNotMatch(summary, /undefined|issues\/84/)
 })
 
+test('a reported gh failure keeps verified links after creation without trusting model text', t => {
+  const { status, summary } = analyze(t, reply({ complete: false }), ({ github }) => {
+    github[page + 1] = [publication, { ...publication, number: 82, user: human.user }, ...firstPage.slice(2)]
+    github[page + 2] = [previous, { ...olderPublication, number: 83 }]
+  })
+  assert.equal(status, 1)
+  assert.match(summary, /проверка не завершена/i)
+  assert.doesNotMatch(summary, /корректн|issues\/8[23]|расхождений нет/i)
+  for (const url of [runUrl, journalUrl, issueUrl]) assert.ok(summary.includes(url))
+})
+
 test('a failed journal update keeps the verified issue link and a retry can record the same issue', t => {
   const existing = { ...previous, body: marker + '\nРасхождений нет.' }
   const published = [publication]
   const first = { ...updated, findings: [created] }
-  const failure = analyze(t, `answer('${JSON.stringify(first)}')`, ({ github }) => {
+  const failure = analyze(t, reply(first), ({ github }) => {
     github[page + 1] = published
     github[issuesApi + '/77'] = existing
   })
@@ -532,7 +586,7 @@ test('a failed journal update keeps the verified issue link and a retry can reco
   assert.ok(failure.summary.includes(issueUrl))
 
   const second = { ...updated, findings: [known] }
-  const retry = analyze(t, `answer('${JSON.stringify(second)}')`, ({ github, env }) => {
+  const retry = analyze(t, reply(second), ({ github, env }) => {
     env.GITHUB_RUN_ATTEMPT = '2'
     github[page + 1] = published
     github[issuesApi + '/77'] = existing
@@ -548,7 +602,7 @@ test('a failed journal update keeps the verified issue link and a retry can reco
 
 test('an older bot finding with the same key invalidates a claimed new publication', t => {
   const response = { ...clean, findings: [created] }
-  const { status, summary } = analyze(t, `answer('${JSON.stringify(response)}')`, ({ github }) => {
+  const { status, summary } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = [publication, ...firstPage.slice(1)]
     github[page + 2] = [{ ...publication, number: 44, body: publication.body.replace(runUrl, 'old') }]
   })
