@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.8.0](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.7.0...v0.8.0) (2026-12-22)
+
+
+### Features
+
+* **ci:** ограничить запуски OpenCode в PR и объяснять причины остановки ([#40](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/40)) ([18ec9a5](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/18ec9a5fef9e0ab2c46265c801cf48c25173eaeb))
+* **ci:** ограничить сессии OpenCode в PR и объяснять остановки ([#40](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/40)) ([125950e](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/125950ef59aebe1dd9ba6b295d486c1910a6c318))
+* **ci:** проверять доверенные PR в независимой сессии OpenCode ([#41](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/41)) ([55db3cf](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/55db3cfd11921cf66c586ad72e84671478f0f265))
+* **ci:** публиковать результаты тикетов и артефакты проверок PR ([#39](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/39)) ([49f8e29](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/49f8e2956f3eb6567c11be376a90df4f3f0acfbc))
+* **ci:** публиковать результаты тикетов и проверки в одном PR ([#42](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/42)) ([1da4251](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/1da4251b5f0d76bc1a6f37a74e344c58a702a99f))
+* **ci:** сравнить один тест на базе и кандидате ([#43](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/43)) ([7f7fc30](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/7f7fc30eaf7cc9675e71aa1cdc27467928e0f8ea))
+
+
+### Bug Fixes
+
+* **ci:** дождаться ответа Vite перед запуском Chromium ([#44](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/44)) ([1373b99](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/1373b99a3dbc8b99b341950f335c6239a9a18b6e))
+* **ci:** запускать обязательные проверки на head релизного PR ([#39](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/39)) ([1fbb4eb](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/1fbb4ebe85003317a5b0c0e3b23c35687b2688fb))
+* **ci:** защитить авторевью от устаревших повторов и сбоя на эмодзи ([#41](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/41)) ([2894b0b](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/2894b0b3d826461b4dd0a116a823affd3a426935))
+* **ci:** останавливать допуск при неполной истории и уточнить диагностику ([#40](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/40)) ([3a30032](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/3a30032ba09eb66b7bf370425d1cf81a457aa845))
+* **ci:** отклонять неоднозначные падения assert ([#43](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/43)) ([c759314](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/c7593144c361aa7aceaa76b32c7bb4f5a25f1a4b))
+* **ci:** перепроверять источник и сохранять правки владельца при публикации PR ([#42](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/42)) ([ecbd4be](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/ecbd4be17dda864d4dea4eef2cbb32dd1e8e0e8d))
+* **ci:** привязать согласование к команде владельца перед публикацией ([#42](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/42)) ([1959e5a](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/1959e5a290cc69550d597cec5a2d897c966d9013))
+* **ci:** проверять задачу согласования перед публикацией ([#42](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/42)) ([aa6b3a4](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/aa6b3a4d9c36be3231523d96840e46b83f66047f))
+* **ci:** сверять спецификацию с командой владельца ([#42](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/42)) ([91ea730](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/91ea730588e4cc45947bde276d4e8748e4f1e2b4))
+* **ci:** учитывать тип правок при выборе сравнения версий ([#43](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/43)) ([d49d35b](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/d49d35b2dffcb7cc770d46c57c3a981d172b98e8))
+* **opencode:** исключить релизные PR из авторевью ([#39](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/39)) ([b48b770](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/b48b770ae10e9bfd916d111bb0b27459ade67e5c))
+* **opencode:** исключить релизные PR из авторевью ([#39](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/39)) ([0b5179d](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/0b5179defa5a72c86c0e77361204b4276fb032e2))
+
 ## [0.7.0](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.6.2...v0.7.0) (2026-12-21)
 
 
