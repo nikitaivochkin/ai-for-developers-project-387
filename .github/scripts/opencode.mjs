@@ -3,7 +3,8 @@ import { appendFileSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promptFor } from './prompt.mjs'
-import { commitChanges, createPullRequest, pullRequest, stagedPatch, targetFor } from './branches.mjs'
+import { commitChanges, createPullRequest, pullRequest, stagedPatch, targetFor, updatePullRequest } from './branches.mjs'
+import { ApprovalError, editsDigest } from './publication.mjs'
 import { budget } from './budget.mjs'
 import { withUsage } from './go-usage.mjs'
 
@@ -161,6 +162,7 @@ async function main(mode, cwd) {
 
   if (!task && mode === 'authorize') return
   if (!task) throw new Error('Invalid task')
+  task.requestedAt = event.comment.created_at
   if (mode === 'authorize') {
     if (task.pr && !await targetFor(task)) return
     appendFileSync(env.GITHUB_OUTPUT, `number=${task.number}\n`)
@@ -178,9 +180,14 @@ async function main(mode, cwd) {
   }
   if (mode === 'prepare') {
     const target = { branch: env.BRANCH, sha: env.BASE_SHA }
-    const sha = commitChanges(task, target, cwd, event.comment.created_at, mode)
+    const { sha, comparison } = await commitChanges(task, target, cwd, mode)
+    appendFileSync(env.GITHUB_OUTPUT, 'edits=' + editsDigest() + '\n')
+    if (comparison) appendFileSync(env.GITHUB_OUTPUT, 'comparison=true\n')
     appendFileSync(env.GITHUB_OUTPUT, `sha=${sha}\n`)
     return
+  }
+  if (['push', 'create', 'update'].includes(mode) && env.CHECKED_EDITS !== editsDigest()) {
+    throw new Error('Edits changed after check')
   }
   if (mode === 'target' || mode === 'verify' || mode === 'push') {
     const target = await targetFor(task)
@@ -190,12 +197,13 @@ async function main(mode, cwd) {
     } else if (env.BASE_SHA !== target.sha || env.BRANCH !== target.branch) {
       throw new Error('Target changed')
     } else if (mode === 'push') {
-      commitChanges(task, target, cwd, event.comment.created_at, mode)
+      await commitChanges(task, target, cwd, mode)
     }
     return
   }
+  if (mode === 'update') return updatePullRequest(task)
   if (mode === 'create') {
-    appendFileSync(env.GITHUB_OUTPUT, `url=${createPullRequest(task)}\n`)
+    appendFileSync(env.GITHUB_OUTPUT, `url=${await createPullRequest(task, event.comment.id)}\n`)
     return
   }
   const file = join(env.RUNNER_TEMP, 'opencode-answer')
@@ -204,13 +212,36 @@ async function main(mode, cwd) {
     if (!env.OPENCODE_API_KEY?.trim()) throw new Error('Missing model credential')
     const prompt = await promptFor(task, event)
     const { answer: result, attachment } = await runOpenCode(task, prompt, { cwd })
-    const answer = result.replace(/(?:^|\r?\n)OPENCODE_PUBLISH$/, '').trimEnd()
+    let answer = result.replace(/(?:^|\r?\n)OPENCODE_PUBLISH$/, '').trimEnd()
     if (!answer) throw new RunFailure('invalid')
     const patch = answer !== result && cwd ? stagedPatch(cwd, attachment) : null
-    if ([env.OPENCODE_API_KEY, env.GH_TOKEN].some(value => value && (answer.includes(value) || patch?.includes(value)))) {
+    const credentials = [env.OPENCODE_API_KEY, env.GH_TOKEN].filter(Boolean)
+    if (credentials.some(value => answer.includes(value) || patch?.includes(value))) {
       throw new RunFailure('unsafe')
     }
-    if (patch?.length) {
+    const split = answer.lastIndexOf('\n')
+    const lastLine = answer.slice(split + 1).trim()
+    let publication
+    if (lastLine.startsWith('{')) {
+      try {
+        publication = JSON.parse(lastLine)
+      } catch {
+        if (answer !== result) throw new RunFailure('invalid')
+      }
+    }
+    if (answer === result && publication &&
+        ['message', 'comparison', 'risk', 'recovery', 'review'].every(key => Object.hasOwn(publication, key))) {
+      throw new RunFailure('invalid')
+    }
+    if (answer !== result) {
+      if (!patch?.length || !publication) throw new RunFailure('invalid')
+      answer = answer.slice(0, split).trimEnd()
+      if (split < 1 || !answer) throw new RunFailure('invalid')
+      const metadata = JSON.stringify(publication)
+      if (credentials.some(value => metadata.includes(value))) {
+        throw new RunFailure('unsafe')
+      }
+      writeFileSync(join(env.RUNNER_TEMP, 'publication.json'), metadata, { flag: 'wx', mode: 0o600 })
       writeFileSync(join(env.RUNNER_TEMP, 'changes.patch'), patch, { flag: 'wx', mode: 0o600 })
       appendFileSync(env.GITHUB_OUTPUT, `changed=true\nanswer=${Buffer.from(answer).toString('base64')}\n`)
     }
@@ -227,6 +258,13 @@ async function main(mode, cwd) {
     const code = env.RUN_FAILURE
     const reason = code === 'timeout' || code === 'provider_timeout' ? 'timeout'
       : failures.has(code) && code !== 'spawn' ? 'agent_failed' : 'infra'
+    if (code === 'approval' || code === 'approval_after_push') {
+      const status = code === 'approval' ? 'Ветка не отправлена.' : 'Ветка уже отправлена. Проверьте её и состояние PR.'
+      const action = task.pr
+        ? 'Перед повтором вручную сверьте согласование и блок тикетов. Если они изменились, обновите результаты вручную.'
+        : 'Подтвердите актуальное согласование новой командой /oc с одной ссылкой на комментарий владельца в исходном обращении или спецификации. Укажите одну спецификацию в формате `implement-spec #N`.'
+      return publish(task.number, event, `Не удалось проверить согласование. ${status} ${action} [Запуск Actions](${url})`)
+    }
     const failure = env.CHECK_OUTCOME === 'failure'
       ? 'Проверка изменений не прошла. Ветка не отправлена.'
       : `${reason} — ${failures.get(code) ?? 'OpenCode не смог выполнить запрос.'}`
@@ -244,10 +282,12 @@ if (import.meta.main) {
     await main(process.argv[2], process.argv[3])
   } catch (error) {
     process.exitCode = 1
-    if (error instanceof RunFailure) {
-      console.error(error.message)
+    if (error instanceof RunFailure || error instanceof ApprovalError) {
+      const afterPush = ['create', 'update'].includes(process.argv[2])
+      const code = error instanceof RunFailure ? error.code : afterPush ? 'approval_after_push' : 'approval'
+      console.error(error instanceof RunFailure ? error.message : 'Не удалось проверить согласование или блок тикетов.')
       try {
-        appendFileSync(process.env.GITHUB_OUTPUT, `failure=${error.code}\n`)
+        appendFileSync(process.env.GITHUB_OUTPUT, `failure=${code}\n`)
       } catch {
         console.warn('Не удалось передать причину сбоя в шаг ответа.')
       }

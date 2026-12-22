@@ -1,13 +1,13 @@
 """Calendar acceptance in Chromium with independent owner and guest sessions."""
 
 import os
-import socket
 import sqlite3
 import subprocess
 import time
 from collections.abc import Generator, Iterator
 from contextlib import ExitStack, contextmanager
 from datetime import date, datetime, timedelta
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -42,14 +42,23 @@ def frontend_url(
     )
     try:
         deadline = time.monotonic() + 30
+        # Vite briefly binds the port before its HTTP server starts.
         while server.poll() is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                pytest.fail("Vite did not start within 30 seconds")
+            connection = HTTPConnection(
+                host, free_tcp_port, timeout=min(0.5, remaining)
+            )
             try:
-                with socket.create_connection((host, free_tcp_port), timeout=0.5):
+                connection.request("GET", "/")
+                if connection.getresponse().status == 200:
                     break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    pytest.fail("Vite did not start within 30 seconds")
-                time.sleep(0.1)
+            except (OSError, HTTPException):
+                pass
+            finally:
+                connection.close()
+            time.sleep(0.1)
         else:
             pytest.fail(f"Vite exited with status {server.returncode}")
         yield f"http://{host}:{free_tcp_port}"
@@ -60,6 +69,11 @@ def frontend_url(
         except subprocess.TimeoutExpired:
             server.kill()
             server.wait()
+
+
+def save_screenshot(page: Page, filename: str) -> None:
+    if directory := os.environ.get("CALENDAR_SCREENSHOTS"):
+        page.screenshot(path=Path(directory) / filename, full_page=True)
 
 
 def choose_slot(
@@ -180,6 +194,7 @@ def test_owner_sees_the_guests_confirmed_booking(
             confirmation.get_by_role("button", name="Забронировать ещё")
         ).to_be_visible()
 
+        save_screenshot(guest, "confirmation.png")
         owner.get_by_role("link", name="Предстоящие встречи").click()
         meetings = owner.get_by_role("list", name="Предстоящие встречи")
         meeting = meetings.get_by_role("listitem")
@@ -190,6 +205,7 @@ def test_owner_sees_the_guests_confirmed_booking(
         email_link = meeting.get_by_role("link", name=guest_email, exact=True)
         expect(email_link).to_be_visible()
         expect(email_link).to_have_attribute("href", "mailto:anna%3Fteam@example.com")
+        save_screenshot(owner, "upcoming.png")
         browser.close()
 
 
@@ -862,6 +878,7 @@ def test_guest_recovers_the_accepted_booking_after_midnight(
         guest.get_by_role("button", name="Подтвердить запись").click()
     retry = guest.get_by_role("button", name="Повторить")
     expect(retry).to_be_visible()
+    save_screenshot(guest, "retry.png")
     live_server.set_now("2026-12-08T00:00:01+03:00")
     guest.clock.fast_forward(61_000)
     summary = guest.get_by_role("region", name="Информация")
@@ -881,3 +898,4 @@ def test_guest_recovers_the_accepted_booking_after_midnight(
     assert status == 200
     assert isinstance(upcoming, list)
     assert [meeting["id"] for meeting in upcoming] == [created["id"]]
+    save_screenshot(guest, "retry-confirmation.png")

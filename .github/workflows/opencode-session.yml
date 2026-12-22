@@ -107,7 +107,9 @@ jobs:
         if: steps.run.outputs.changed == 'true'
         with:
           name: edits-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/changes.patch
+          path: |-
+            ${{ runner.temp }}/changes.patch
+            ${{ runner.temp }}/publication.json
           if-no-files-found: error
           retention-days: 1
       - name: Reply when there is nothing to publish or preparation failed
@@ -124,11 +126,15 @@ jobs:
     needs: agent
     if: needs.agent.outputs.changed == 'true' && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
     outputs:
+      failure: ${{ steps.prepare.outputs.failure }}
       sha: ${{ steps.prepare.outputs.sha }}
+      edits: ${{ steps.prepare.outputs.edits }}
+      comparison: ${{ steps.report.outputs.artifact-url }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -165,6 +171,22 @@ jobs:
       - name: Install Chromium system dependencies
         working-directory: candidate
         run: mise exec -- uv run --directory backend --locked playwright install-deps chromium
+      - name: Compare one test on the base and candidate
+        id: compare
+        if: steps.prepare.outputs.comparison == 'true'
+        working-directory: candidate
+        env:
+          BASE_SHA: ${{ needs.agent.outputs.sha }}
+          EXPECTED_SHA: ${{ steps.prepare.outputs.sha }}
+        run: mise exec -- node ../control/.github/scripts/compare.mjs .
+      - name: Keep the comparison even when the test fails
+        id: report
+        if: ${{ !cancelled() && (steps.compare.outcome == 'success' || steps.compare.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: comparison-${{ steps.prepare.outputs.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/comparison
+          if-no-files-found: error
       - name: Check the candidate commit
         working-directory: candidate
         env:
@@ -191,6 +213,10 @@ jobs:
     env:
       BASE_SHA: ${{ needs.agent.outputs.sha }}
       BRANCH: ${{ needs.agent.outputs.branch }}
+      CHECKED_SHA: ${{ needs.check.outputs.sha }}
+      CHECKED_EDITS: ${{ needs.check.outputs.edits }}
+      CHECK_ATTEMPT: ${{ needs.check.outputs.attempt }}
+      COMPARISON_URL: ${{ needs.check.outputs.comparison }}
     steps:
       - id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -220,9 +246,9 @@ jobs:
           token: ${{ secrets.AGENT_GITHUB_TOKEN }}
           persist-credentials: true
       - name: Apply staged edits to the index and push one verified ref
+        id: push
         env:
           GH_TOKEN: ${{ github.token }}
-          CHECKED_SHA: ${{ needs.check.outputs.sha }}
         run: node control/.github/scripts/opencode.mjs push send
       - name: Open a PR only for an issue
         id: create
@@ -230,12 +256,19 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
         run: node control/.github/scripts/opencode.mjs create
+      - name: Append results to the current PR description
+        id: update
+        if: github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node control/.github/scripts/opencode.mjs update
       - name: Reply to the original discussion
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           AGENT_OUTCOME: ${{ job.status }}
           CHECK_OUTCOME: ${{ needs.check.result }}
+          RUN_FAILURE: ${{ needs.check.outputs.failure || steps.push.outputs.failure || steps.create.outputs.failure || steps.update.outputs.failure }}
           ANSWER: ${{ needs.agent.outputs.answer }}
           PR_URL: ${{ steps.create.outputs.url }}
         run: node control/.github/scripts/opencode.mjs reply

@@ -222,7 +222,7 @@ function agentSteps(job) {
     },
   })
   const upload = action('actions/upload-artifact', {
-    name: attempt, path: '${{ runner.temp }}/changes.patch', 'if-no-files-found': 'error', 'retention-days': 1,
+    name: attempt, path: '${{ runner.temp }}/changes.patch\n${{ runner.temp }}/publication.json', 'if-no-files-found': 'error', 'retention-days': 1,
   }, { if: "steps.run.outputs.changed == 'true'", 'timeout-minutes': 2 })
   const reply = script('reply', {
     if: "!cancelled() && steps.checkout.outcome == 'success' && (failure() || steps.run.outputs.changed != 'true')",
@@ -258,6 +258,14 @@ function checkSteps(job) {
   const cwd = { 'working-directory': 'candidate' }
   const setup = run('setup', 'mise run setup', cwd)
   const chromium = run('Chromium', 'mise exec -- uv run --directory backend --locked playwright install-deps chromium', cwd)
+  const compare = run('compare', 'mise exec -- node ../control/.github/scripts/compare.mjs .', {
+    id: 'compare', ...cwd, if: "steps.prepare.outputs.comparison == 'true'",
+    env: { BASE_SHA: source.BASE_SHA, EXPECTED_SHA: '${{ steps.prepare.outputs.sha }}' },
+  })
+  const report = action('actions/upload-artifact', {
+    name: 'comparison-${{ steps.prepare.outputs.sha }}-${{ github.run_attempt }}',
+    path: '${{ runner.temp }}/comparison', 'if-no-files-found': 'error',
+  }, { id: 'report', if: "!cancelled() && (steps.compare.outcome == 'success' || steps.compare.outcome == 'failure')" })
   const clean = 'test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"\ntest -z "$(git status --short)"'
   const check = run('mise run check', [clean, 'mise run check', clean].join('\n'), {
     ...cwd, env: { EXPECTED_SHA: '${{ steps.prepare.outputs.sha }}' },
@@ -266,7 +274,9 @@ function checkSteps(job) {
   before(prepare, mise, 'commit before mise')
   before(mise, setup, 'mise before setup')
   before(setup, chromium, 'setup before Chromium')
-  before(chromium, check, 'setup before check')
+  before(chromium, compare, 'setup before comparison')
+  before(compare, report, 'comparison before report')
+  before(report, check, 'report before full check')
   done()
 }
 
@@ -277,15 +287,19 @@ function publishSteps(job) {
   const send = action('actions/checkout', {
     path: 'send', ref: source.BASE_SHA, token: '${{ secrets.AGENT_GITHUB_TOKEN }}', 'persist-credentials': true,
   })
-  const push = script('push send', { env: { ...token, CHECKED_SHA: '${{ needs.check.outputs.sha }}' } })
+  const push = script('push send', { id: 'push', env: token })
   const create = script('create', {
     id: 'create', if: "github.event_name == 'issue_comment' && !github.event.issue.pull_request",
     env: { GH_TOKEN: '${{ secrets.AGENT_GITHUB_TOKEN }}' },
+  })
+  const update = script('update', {
+    id: 'update', if: "github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request", env: token,
   })
   const reply = script('reply', {
     if: "!cancelled() && steps.checkout.outcome == 'success'",
     env: {
       ...token, AGENT_OUTCOME: '${{ job.status }}', CHECK_OUTCOME: '${{ needs.check.result }}',
+      RUN_FAILURE: '${{ needs.check.outputs.failure || steps.push.outputs.failure || steps.create.outputs.failure || steps.update.outputs.failure }}',
       ANSWER: '${{ needs.agent.outputs.answer }}', PR_URL: '${{ steps.create.outputs.url }}',
     },
   })
@@ -294,8 +308,8 @@ function publishSteps(job) {
   before(Math.max(guard, download()), verify, 'check and patch before verify')
   before(verify, send, 'verify before PAT')
   before(send, push, 'checkout before push')
-  before(push, create, 'push before PR')
-  before(create, reply, 'PR before reply')
+  before(push, Math.min(create, update), 'push before PR')
+  before(Math.max(create, update), reply, 'PR before reply')
   done()
 }
 
@@ -354,14 +368,21 @@ function validate({ entry: caller, session: called, agent: settings, others }) {
       changed: '${{ steps.run.outputs.changed }}', answer: '${{ steps.run.outputs.answer }}',
     },
   })
-  runner(session + ' check', check, 15, { contents: 'read' }, {
+  runner(session + ' check', check, 30, { contents: 'read' }, {
     needs: 'agent', if: "needs.agent.outputs.changed == 'true' && " + owner,
-    outputs: { sha: '${{ steps.prepare.outputs.sha }}' },
+    outputs: {
+      failure: '${{ steps.prepare.outputs.failure }}',
+      sha: '${{ steps.prepare.outputs.sha }}', edits: '${{ steps.prepare.outputs.edits }}',
+      comparison: '${{ steps.report.outputs.artifact-url }}', attempt: '${{ github.run_attempt }}',
+    },
   })
   runner(session + ' publish', publish, 3, writeComments, {
     needs: ['agent', 'check'],
     if: "!cancelled() && needs.agent.result == 'success' && needs.agent.outputs.changed == 'true' && " + owner,
-    env: source,
+    env: {
+      ...source, CHECKED_SHA: '${{ needs.check.outputs.sha }}', CHECKED_EDITS: '${{ needs.check.outputs.edits }}',
+      CHECK_ATTEMPT: '${{ needs.check.outputs.attempt }}', COMPARISON_URL: '${{ needs.check.outputs.comparison }}',
+    },
   })
   admissionSteps(authorize)
   agentSteps(agent)
@@ -438,6 +459,15 @@ rejects(session + ' agent target env', ({ session }) => {
 })
 rejects(session + ' agent actions/upload-artifact with', ({ session }) => {
   session.jobs.agent.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with.path = '**'
+})
+rejects(session + ' check compare unexpected continue-on-error', ({ session }) => {
+  command(session.jobs.check, 'compare.mjs .')['continue-on-error'] = true
+})
+rejects(session + ' check actions/upload-artifact if', ({ session }) => {
+  session.jobs.check.steps.find(step => step.id === 'report').if = 'success()'
+})
+rejects(session + ' publish update env', ({ session }) => {
+  command(session.jobs.publish, ' update').env.GH_TOKEN = '${{ secrets.AGENT_GITHUB_TOKEN }}'
 })
 rejects(session + ' check mise run check unexpected continue-on-error', ({ session }) => {
   fullCheck(session)['continue-on-error'] = true
@@ -709,6 +739,11 @@ test('Release Please only prepares the PR and dispatches checks on its head bran
       name: 'Run Project checks on the release PR head',
       env: { ...token, RELEASE_BRANCH: '${{ needs.release.outputs.branch }}' },
       run: 'gh workflow run check.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_BRANCH"',
+    }, {
+      name: 'Run Browser evidence on the release PR head',
+      if: '${{ !cancelled() }}',
+      env: { ...token, RELEASE_BRANCH: '${{ needs.release.outputs.branch }}' },
+      run: 'gh workflow run browser-evidence.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_BRANCH"',
     }],
   })
 })
