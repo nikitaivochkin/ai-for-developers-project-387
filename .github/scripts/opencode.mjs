@@ -3,7 +3,8 @@ import { appendFileSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promptFor } from './prompt.mjs'
-import { commitChanges, createPullRequest, stagedPatch, targetFor } from './branches.mjs'
+import { commitChanges, createPullRequest, pullRequest, stagedPatch, targetFor } from './branches.mjs'
+import { budget } from './budget.mjs'
 import { withUsage } from './go-usage.mjs'
 
 export function parseCommand(body) {
@@ -47,12 +48,16 @@ async function runCLI(task, prompt, options) {
 const cliMinutes = 20
 // Only these codes cross the step boundary. Never forward CLI output or exception text.
 const failures = new Map([
+  ['limit_exhausted', 'Бюджет ручных запусков исчерпан, нужен человек.'],
+  ['duplicate', 'Команда уже получила допуск.'],
   ['timeout', `OpenCode не уложился в ${cliMinutes} минут. Поручение могло быть выполнено частично. Проверьте результат перед повторным запуском.`],
+  ['provider_timeout', 'Истекло время ожидания ответа провайдера модели.'],
   ['provider', 'OpenCode сообщил об ошибке провайдера модели.'],
   ['retry', 'OpenCode запросил повторную попытку. Автоматические повторы отключены.'],
   ['session', 'OpenCode сообщил об ошибке сессии.'],
   ['spawn', 'Не удалось запустить CLI OpenCode.'],
   ['exit', 'CLI OpenCode завершился с ошибкой или был прерван.'],
+  ['unsafe', 'Публикация небезопасного ответа или патча остановлена.'],
   ['invalid', 'CLI OpenCode не вернул корректный итоговый ответ.'],
 ])
 
@@ -95,6 +100,7 @@ function launch(task, message, { cwd, env = process.env, timeout = cliMinutes * 
       try {
         const { type, part, error } = JSON.parse(line)
         if (type === 'error' || type === 'retry') {
+          if (error?.type === 'provider.timeout') return stop('provider_timeout')
           if (typeof error?.type === 'string' && error.type.startsWith('provider.')) return stop('provider')
           return stop(type === 'retry' ? 'retry' : 'session')
         }
@@ -152,6 +158,16 @@ async function main(mode, cwd) {
     appendFileSync(env.GITHUB_OUTPUT, `number=${task.number}\n`)
     return
   }
+  const attempt = `${env.GITHUB_RUN_ID}/${env.GITHUB_RUN_ATTEMPT}`
+  if (mode === 'admit') {
+    if (task.pr) {
+      const eventKey = `${expectedEvent}-${event.comment.id}`
+      const decision = await budget({ number: task.number, role: 'manual', eventKey }, env)
+      if (decision !== 'admitted') throw new RunFailure(decision)
+    }
+    appendFileSync(env.GITHUB_OUTPUT, `admission=${attempt}\n`)
+    return
+  }
   if (mode === 'prepare') {
     const target = { branch: env.BRANCH, sha: env.BASE_SHA }
     const sha = commitChanges(task, target, cwd, event.comment.created_at, mode)
@@ -176,13 +192,15 @@ async function main(mode, cwd) {
   }
   const file = join(env.RUNNER_TEMP, 'opencode-answer')
   if (mode === 'run') {
+    if (task.pr && env.ADMISSION !== attempt) throw new Error('Missing admission')
+    if (!env.OPENCODE_API_KEY?.trim()) throw new Error('Missing model credential')
     const prompt = await promptFor(task, event)
     const { answer: result, attachment } = await runOpenCode(task, prompt, { cwd })
     const answer = result.replace(/(?:^|\r?\n)OPENCODE_PUBLISH$/, '').trimEnd()
     if (!answer) throw new RunFailure('invalid')
     const patch = answer !== result && cwd ? stagedPatch(cwd, attachment) : null
     if ([env.OPENCODE_API_KEY, env.GH_TOKEN].some(value => value && (answer.includes(value) || patch?.includes(value)))) {
-      throw new Error('Unsafe answer')
+      throw new RunFailure('unsafe')
     }
     if (patch?.length) {
       writeFileSync(join(env.RUNNER_TEMP, 'changes.patch'), patch, { flag: 'wx', mode: 0o600 })
@@ -190,10 +208,20 @@ async function main(mode, cwd) {
     }
     writeFileSync(file, answer, { flag: 'wx', mode: 0o600 })
   } else if (mode === 'reply') {
-    const url = `https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
+    const url = `https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}`
+    if (env.ADMISSION_FAILURE === 'duplicate') return
+    if (env.ADMISSION_FAILURE === 'limit_exhausted' && task.pr) {
+      const pull = await pullRequest(task.number)
+      if (!pull) throw new Error('Invalid head')
+      const message = `limit_exhausted — ${failures.get('limit_exhausted')} Head SHA: ${pull.head.sha}`
+      return publish(task.number, event, `${message} [Запуск Actions](${url})`)
+    }
+    const code = env.RUN_FAILURE
+    const reason = code === 'timeout' || code === 'provider_timeout' ? 'timeout'
+      : failures.has(code) && code !== 'spawn' ? 'agent_failed' : 'infra'
     const failure = env.CHECK_OUTCOME === 'failure'
       ? 'Проверка изменений не прошла. Ветка не отправлена.'
-      : failures.get(env.RUN_FAILURE) ?? 'OpenCode не смог выполнить запрос.'
+      : `${reason} — ${failures.get(code) ?? 'OpenCode не смог выполнить запрос.'}`
     const body = env.AGENT_OUTCOME !== 'success'
       ? `${failure} [Запуск Actions](${url})`
       : env.ANSWER

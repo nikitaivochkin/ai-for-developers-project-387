@@ -6,12 +6,13 @@ function instructions() {
     .join('\n')
 }
 
-async function discussion(surface, number) {
+async function discussion(surface, number, signal) {
   const { GITHUB_REPOSITORY, GH_TOKEN } = process.env
   const url = `https://api.github.com/repos/${GITHUB_REPOSITORY}/${surface}/${number}/comments`
   const comments = []
   for (let page = 1; ; page++) {
     const response = await fetch(url + '?per_page=100&page=' + page, {
+      signal,
       headers: { Authorization: `Bearer ${GH_TOKEN}` },
     })
     if (!response.ok) throw new Error('Discussion unavailable')
@@ -35,7 +36,9 @@ export async function promptFor({ number, request }, { issue, pull_request: pull
   const earlierInThread = c => c.id < comment.id &&
     (before(c) || c.created_at === comment.created_at && (!c.updated_at || c.updated_at === c.created_at))
   const describe = c => message(c, comment.user.login)
-  const comments = (await discussion('issues', number))
+  // Both discussions share the 21-minute step with the CLI (20 min) and two usage readings (5 s each).
+  const signal = AbortSignal.timeout(30_000)
+  const comments = (await discussion('issues', number, signal))
     .filter(pull ? before : earlierInThread)
     .map(describe)
 
@@ -43,7 +46,7 @@ export async function promptFor({ number, request }, { issue, pull_request: pull
   if (pull) {
     const { path, line, diff_hunk } = comment
     const root = comment.in_reply_to_id ?? comment.id
-    const thread = (await discussion('pulls', number))
+    const thread = (await discussion('pulls', number, signal))
       .filter(c => (c.in_reply_to_id ?? c.id) === root && earlierInThread(c))
       .map(describe)
     review = { path, line, diff_hunk, thread }

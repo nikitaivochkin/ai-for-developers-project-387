@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import { test } from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
@@ -85,7 +86,8 @@ function fields(where, actual, expected) {
 function jobs(file, { jobs, ...workflow }, on, ids) {
   for (const id of ids) assert.ok(jobs?.[id], file + ' missing job ' + id)
   assert.equal(Object.keys(jobs).length, ids.length, file + ' unexpected job')
-  fields(file, workflow, { on, permissions: {} })
+  const title = 'OpenCode manual #${{ github.event.issue.number || github.event.pull_request.number }} ${{ github.event_name }}-${{ github.event.comment.id }}'
+  fields(file, workflow, { on, permissions: {}, ...(file === entry ? { 'run-name': title } : {}) })
   return jobs
 }
 
@@ -134,14 +136,17 @@ function steps(where, job) {
   }
   const admission = where === entry + ' authorize'
   const sessionJob = where.startsWith(session + ' ')
+  const deadline = where === session + ' agent' ? { 'timeout-minutes': 2 } : {}
   const control = action('actions/checkout', {
     'persist-credentials': false,
     ...(admission || sessionJob ? { ref: 'refs/heads/master' } : {}),
     ...(sessionJob ? { path: 'control' } : {}),
-  }, sessionJob ? { id: 'checkout' } : {})
-  const node = action('actions/setup-node', { 'node-version': 24, 'package-manager-cache': false })
+  }, sessionJob ? { id: 'checkout', ...deadline } : {})
+  const node = action('actions/setup-node', { 'node-version': 24, 'package-manager-cache': false }, deadline)
   function download() {
-    return action('actions/download-artifact', { name: attempt, path: '${{ runner.temp }}/edits' })
+    return action('actions/download-artifact', {
+      name: 'edits-${{ needs.agent.outputs.attempt }}', path: '${{ runner.temp }}/edits',
+    })
   }
   function done() {
     assert.equal(remaining.size, 0, where + ' unexpected step')
@@ -159,10 +164,30 @@ function admissionSteps(job) {
 function agentSteps(job) {
   const where = session + ' agent'
   const { control, node, action, run, script, before, done } = steps(where, job)
-  const target = script('target', { id: 'target', env: token })
+  const fallback = run('checkout failure', [
+    'path="issues/$NUMBER/comments"',
+    'if [[ "$GITHUB_EVENT_NAME" == "pull_request_review_comment" ]]; then',
+    'path="pulls/$NUMBER/comments/$ROOT/replies"',
+    'fi',
+    'url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"',
+    'gh api --silent "repos/$GITHUB_REPOSITORY/$path" -f "body=infra — Не удалось загрузить контроллер. [Запуск Actions]($url)"',
+  ].join('\n'), {
+    if: "!cancelled() && steps.checkout.outcome == 'failure' && " + owner,
+    'timeout-minutes': 1,
+    env: {
+      ...token, NUMBER: '${{ github.event.issue.number || github.event.pull_request.number }}',
+      ROOT: '${{ github.event.comment.in_reply_to_id || github.event.comment.id }}',
+    },
+  })
+  before(control, fallback, 'checkout before fallback')
+  const admit = script('admit', {
+    name: 'OpenCode admission', id: 'budget', 'timeout-minutes': 3,
+    env: { ...token, OPENCODE_LIMIT_ONE_PR: '${{ vars.OPENCODE_LIMIT_ONE_PR }}' },
+  })
+  const target = script('target', { id: 'target', env: token, 'timeout-minutes': 1 })
   const work = action('actions/checkout', {
     path: 'work', ref: '${{ steps.target.outputs.sha }}', 'persist-credentials': false,
-  })
+  }, { 'timeout-minutes': 2 })
   const commands = job.steps.filter(step => typeof step.run === 'string').map(step => shell(step.run))
   const cli = commands.find(line => line.startsWith('npm install --global @opencode/cli@'))
   const cliVersion = cli?.match(/@opencode\/cli@([\d.]+)/)?.[1]
@@ -179,12 +204,14 @@ function agentSteps(job) {
     'done',
   ].join('\n'), { 'timeout-minutes': 2 })
   const verify = script('verify', {
+    'timeout-minutes': 1,
     env: { ...token, BASE_SHA: '${{ steps.target.outputs.sha }}', BRANCH: '${{ steps.target.outputs.branch }}' },
   })
   const model = script('run work', {
     id: 'run', 'timeout-minutes': 21,
     env: {
       ...token,
+      ADMISSION: '${{ steps.budget.outputs.admission }}',
       OPENCODE_API_KEY: '${{ secrets.OPENCODE_API_KEY }}',
       OPENCODE_CONFIG: '${{ github.workspace }}/control/opencode.json',
       OPENCODE_CONFIG_CONTENT: {
@@ -195,12 +222,19 @@ function agentSteps(job) {
   })
   const upload = action('actions/upload-artifact', {
     name: attempt, path: '${{ runner.temp }}/changes.patch', 'if-no-files-found': 'error', 'retention-days': 1,
-  }, { if: "steps.run.outputs.changed == 'true'" })
+  }, { if: "steps.run.outputs.changed == 'true'", 'timeout-minutes': 2 })
   const reply = script('reply', {
     if: "!cancelled() && steps.checkout.outcome == 'success' && (failure() || steps.run.outputs.changed != 'true')",
-    env: { ...token, AGENT_OUTCOME: '${{ job.status }}', RUN_FAILURE: '${{ steps.run.outputs.failure }}' },
+    'timeout-minutes': 2,
+    env: {
+      ...token, AGENT_OUTCOME: '${{ job.status }}', RUN_FAILURE: '${{ steps.run.outputs.failure }}',
+      ADMISSION_FAILURE: '${{ steps.budget.outputs.failure }}',
+    },
   })
-  before(Math.max(control, node), target, 'controller before target')
+  before(Math.max(control, node), admit, 'trusted controller before budget')
+  before(admit, Math.min(target, work, install, add), 'budget before preparation')
+  assert.ok(job.steps.reduce((sum, step) => sum + step['timeout-minutes'], 0) < job['timeout-minutes'],
+    'allow time for all preparation, the model and the independent reply')
   before(target, work, 'target before work')
   before(node, Math.min(install, add), 'Node before installs')
   before(Math.max(work, install, add), verify, 'verify after setup')
@@ -307,13 +341,14 @@ function validate({ entry: caller, session: called, agent: settings, others }) {
   fields(entry + ' session', call, {
     needs: 'authorize',
     if: "needs.authorize.outputs.number != '' && " + owner,
-    permissions: writeComments,
+    permissions: { ...writeComments, actions: 'read' },
     concurrency: { group: 'opencode-${{ needs.authorize.outputs.number }}', queue: 'max', 'cancel-in-progress': false },
     uses: './.github/workflows/opencode-session.yml',
     secrets: { OPENCODE_API_KEY: '${{ secrets.OPENCODE_API_KEY }}', AGENT_GITHUB_TOKEN: '${{ secrets.AGENT_GITHUB_TOKEN }}' },
   })
-  runner(session + ' agent', agent, 25, writeComments, {
+  runner(session + ' agent', agent, 45, { ...writeComments, actions: 'read' }, {
     outputs: {
+      attempt: '${{ github.run_attempt }}',
       branch: '${{ steps.target.outputs.branch }}', sha: '${{ steps.target.outputs.sha }}',
       changed: '${{ steps.run.outputs.changed }}', answer: '${{ steps.run.outputs.answer }}',
     },
@@ -341,6 +376,27 @@ function validate({ entry: caller, session: called, agent: settings, others }) {
 
 test('OpenCode only publishes a checked candidate from an authorized session', () => validate(config))
 
+test('controller checkout failure reports infra to the original discussion without the CLI', () => {
+  const fallback = config.session.jobs.agent.steps.find(step => step.if?.includes("steps.checkout.outcome == 'failure'"))
+  assert.ok(fallback)
+  for (const [event, path] of [
+    ['issue_comment', 'issues/12/comments'],
+    ['pull_request_review_comment', 'pulls/12/comments/81/replies'],
+  ]) {
+    const args = execFileSync('bash', ['-ec', 'gh() { printf "%s\\n" "$@"; }\n' + fallback.run], {
+      encoding: 'utf8',
+      env: {
+        GH_TOKEN: 'private', GITHUB_EVENT_NAME: event, NUMBER: '12', ROOT: '81',
+        GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'octocat/calendar',
+        GITHUB_RUN_ID: '481', GITHUB_RUN_ATTEMPT: '2',
+      },
+    }).trim().split('\n')
+    assert.deepEqual(args.slice(0, 4), ['api', '--silent', 'repos/octocat/calendar/' + path, '-f'])
+    assert.match(args[4], /^body=infra .*actions\/runs\/481\/attempts\/2/)
+    assert.doesNotMatch(args.join(' '), /private/)
+  }
+})
+
 function rejects(rule, mutate) {
   test('OpenCode rejects changes to ' + rule, () => {
     const copy = structuredClone(config)
@@ -354,6 +410,14 @@ rejects(entry + ' on', ({ entry }) => entry.on.issue_comment.types.push('edited'
 rejects(entry + ' authorize if', ({ entry }) => { entry.jobs.authorize.if += ' || true' })
 rejects(entry + ' session concurrency', ({ entry }) => { entry.jobs.session.concurrency.queue = 'single' })
 rejects(session + ' check permissions', ({ session }) => { session.jobs.check.permissions.contents = 'write' })
+rejects(session + ' agent permissions', ({ session }) => { session.jobs.agent.permissions.actions = 'write' })
+rejects(entry + ' session permissions', ({ entry }) => { delete entry.jobs.session.permissions.actions })
+rejects(entry + ' run-name', ({ entry }) => { entry['run-name'] = 'OpenCode' })
+rejects(session + ' agent admit name', ({ session }) => { command(session.jobs.agent, ' admit').name = 'Other' })
+rejects(session + ' agent budget before preparation', ({ session }) => {
+  const job = session.jobs.agent
+  job.steps.push(...job.steps.splice(job.steps.indexOf(command(job, ' admit')), 1))
+})
 rejects(session + ' agent timeout-minutes', ({ session }) => { session.jobs.agent['timeout-minutes']++ })
 rejects(session + ' publish env', ({ session }) => { session.jobs.publish.env.BRANCH = 'master' })
 rejects('opencode.json permissions', ({ agent }) => { agent.permissions[0].effect = 'allow' })

@@ -22,6 +22,12 @@ function issueBranch(task) {
   return `opencode/issue-${task.number}-${process.env.GITHUB_RUN_ID}`
 }
 
+// Diagnostics can report the last PR head even when the ref no longer exists.
+export async function pullRequest(number) {
+  const pull = await get(`pulls/${number}`)
+  return /^[a-f0-9]{40}$/.test(pull?.head?.sha) ? pull : null
+}
+
 export async function targetFor(task) {
   const { GITHUB_REPOSITORY } = process.env
   if (!task.pr) {
@@ -30,11 +36,10 @@ export async function targetFor(task) {
     return { branch: issueBranch(task), sha: master.object.sha }
   }
 
-  const pull = await get(`pulls/${task.number}`)
+  const pull = await pullRequest(task.number)
   const head = pull?.head
   if (pull?.state !== 'open' || head?.repo?.full_name !== GITHUB_REPOSITORY ||
-      !head.ref || head.ref === 'master' || (task.reviewBranch && task.reviewBranch !== head.ref) ||
-      !/^[a-f0-9]{40}$/.test(head.sha)) return null
+      !head.ref || head.ref === 'master' || (task.reviewBranch && task.reviewBranch !== head.ref)) return null
 
   // GitHub may retain the head SHA of a deleted branch on the pull request.
   const path = head.ref.split('/').map(encodeURIComponent).join('/')
