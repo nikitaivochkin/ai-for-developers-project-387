@@ -7,6 +7,14 @@ import { commitChanges, createPullRequest, pullRequest, stagedPatch, targetFor }
 import { budget } from './budget.mjs'
 import { withUsage } from './go-usage.mjs'
 
+// OpenCode read truncates lines at 2,000 characters. Leave room for JSON escapes.
+// JSON.stringify revisits each chunk, so count Unicode code points in both operations.
+export function readableText(key, value) {
+  if (typeof value !== 'string' || value.length <= 300) return value
+  const chunks = value.match(/.{1,300}/gsu)
+  return chunks.length > 1 ? chunks : value
+}
+
 export function parseCommand(body) {
   const command = body?.match(/^\/(?:oc|opencode)\s+(--kimi\s+)?([\s\S]*)/)
   const request = command?.[2].trim()

@@ -1,0 +1,16 @@
+name: OpenCode review request
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+# No checkout, artifacts or secrets cross from the PR to the trusted reviewer.
+jobs:
+  request:
+    if: '!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository'
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo "Review requested"

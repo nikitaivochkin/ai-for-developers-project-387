@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
-import { runOpenCode, RunFailure } from './opencode.mjs'
+import { readableText, runOpenCode, RunFailure } from './opencode.mjs'
 
 const env = process.env
 const owner = env.GITHUB_REPOSITORY_OWNER
@@ -45,11 +45,6 @@ async function list(path) {
 }
 
 const input = 'triage-input.json'
-// OpenCode read truncates a line after 2,000 characters. Leave room for JSON escapes.
-function readableText(key, value) {
-  if (typeof value === 'string' && value.length > 300) return value.match(/.{1,300}/gsu)
-  return value
-}
 
 const prompt = `Выполни только первичный разбор. Загрузи скилл инструментом skill по id triage.
 Прочитай triage-input.json, при необходимости постранично. Длинные строки разбиты

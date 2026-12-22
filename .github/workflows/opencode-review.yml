@@ -1,0 +1,155 @@
+name: OpenCode review
+run-name: >-
+  OpenCode review #${{ github.event.workflow_run.pull_requests[0].number || inputs.number }} ${{ github.event.workflow_run.head_sha || inputs.sha }}
+
+on:
+  workflow_run:
+    workflows: [OpenCode review request]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      number:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number || inputs.number }}
+  HEAD_SHA: ${{ github.event.workflow_run.head_sha || inputs.sha }}
+
+# A duplicate delivery must wait for publication, not cancel the paid session.
+concurrency:
+  group: review-head-${{ github.event.workflow_run.pull_requests[0].number || inputs.number }}-${{ github.event.workflow_run.head_sha || inputs.sha }}
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    if: >-
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.pull_requests[0].number))
+    # Resolve competing signals against the live head one at a time.
+    concurrency:
+      group: review-auth-${{ github.event.workflow_run.pull_requests[0].number || inputs.number }}
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      eligible: ${{ steps.auth.outputs.eligible }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: auth
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/review.mjs authorize
+
+  analyze:
+    needs: authorize
+    if: needs.authorize.outputs.eligible == 'true'
+    concurrency:
+      group: review-pr-${{ github.event.workflow_run.pull_requests[0].number || inputs.number }}
+      # A partial re-run may reuse authorization for an obsolete SHA.
+      cancel-in-progress: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      actions: read
+      checks: read
+      statuses: read
+    outputs:
+      decision: ${{ steps.gate.outputs.decision }}
+      failure: ${{ steps.run.outputs.failure }}
+      result: ${{ steps.run.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check current head and review budget
+        id: gate
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/review.mjs gate
+      - name: OpenCode admission
+        id: admit
+        if: steps.gate.outputs.decision == 'admitted'
+        run: echo "admission=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Collect review context
+        id: prepare
+        if: steps.admit.outputs.admission != ''
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/review.mjs prepare
+      - name: Install OpenCode
+        if: steps.prepare.outputs.ready == 'true'
+        timeout-minutes: 2
+        run: npm install --global @opencode/cli@2.5.1
+      - name: Run OpenCode
+        id: run
+        if: steps.prepare.outputs.ready == 'true'
+        timeout-minutes: 21
+        env:
+          ADMISSION: ${{ steps.admit.outputs.admission }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG_CONTENT: >-
+            {"permissions":[
+              {"action":"*","resource":"*","effect":"deny"},
+              {"action":"read","resource":"*","effect":"allow"},
+              {"action":"glob","resource":"*","effect":"allow"},
+              {"action":"grep","resource":"*","effect":"allow"}],
+             "plugins":["file://${{ github.workspace }}/.github/scripts/no-retry"]}
+        run: node .github/scripts/review.mjs analyze
+
+  publish:
+    needs: analyze
+    if: >-
+      !cancelled() && (needs.analyze.result == 'failure' ||
+      needs.analyze.outputs.result != '' || needs.analyze.outputs.decision == 'limit_exhausted')
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Recheck PR and publish review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_RESULT: ${{ needs.analyze.outputs.result }}
+          REVIEW_FAILURE: ${{ needs.analyze.outputs.decision == 'limit_exhausted' && 'limit_exhausted' || needs.analyze.outputs.failure }}
+        run: node .github/scripts/review.mjs publish

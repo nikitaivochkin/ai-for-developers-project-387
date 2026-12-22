@@ -40,18 +40,23 @@ async function admitted(env, run, attempt, role) {
     if (role === 'manual') {
       requireHistory(['authorize', 'session', 'session / agent', 'session / check', 'session / publish'].includes(job.name))
       if (['session', 'session / agent'].includes(job.name) && job.conclusion === 'skipped') sessionSkipped = true
+    } else {
+      requireHistory(['authorize', 'analyze', 'publish'].includes(job.name))
+      if (job.name === 'analyze' && ['skipped', 'cancelled'].includes(job.conclusion)) sessionSkipped = true
     }
     const markers = job.steps.filter(step => step.name === 'OpenCode admission')
     if (!markers.length) {
-      requireHistory(job.name !== 'session / agent' || job.conclusion === 'skipped' ||
+      requireHistory(!['session / agent', 'analyze'].includes(job.name) || job.conclusion === 'skipped' ||
+        (job.name === 'analyze' && job.conclusion === 'cancelled' && job.steps.length === 0) ||
         (pending && job.status === 'queued'))
       continue
     }
+    requireHistory(job.name === (role === 'manual' ? 'session / agent' : 'analyze'))
     requireHistory(!admission && markers.length === 1)
     admission = markers[0].conclusion
     requireHistory(['success', 'failure', 'cancelled', 'skipped'].includes(admission))
   }
-  if (role === 'manual' && attempt === 1 && !pending) requireHistory(admission || sessionSkipped)
+  if (attempt === 1 && !pending) requireHistory(admission || sessionSkipped)
   return admission === 'success'
 }
 
