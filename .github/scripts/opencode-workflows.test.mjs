@@ -631,6 +631,8 @@ function checkAudit({ jobs, ...settings }) {
   assert.deepEqual(Object.keys(jobs), ['audit'])
   runner(audit, jobs.audit, 25, { contents: 'read', issues: 'write' }, { if: "github.ref == 'refs/heads/master'" })
   const { control, node, run, action, before, done } = steps(audit, jobs.audit)
+  const guard = run('ref', 'test "$GITHUB_REF" = refs/heads/master')
+  before(guard, Math.min(control, node), 'ref before checkout')
   const collect = run('collect', 'node .github/scripts/audit.mjs collect')
   const upload = action('actions/upload-artifact', {
     name: 'docs-audit-${{ github.run_attempt }}', path: '${{ runner.temp }}/docs-audit.json',
@@ -663,9 +665,22 @@ function checkAudit({ jobs, ...settings }) {
   before(Math.max(control, node), collect, 'trusted checkout before collection')
   before(collect, upload, 'collect before upload')
   before(upload, install, 'artifact required before installing CLI')
-  before(install, model, 'install before key')
+  const failure = run('failure summary',
+    'echo "### Проверка не завершена · [Запуск](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT)" >> "$GITHUB_STEP_SUMMARY"',
+    { if: 'failure()' })
+  before(install, failure, 'report setup failures')
+  before(failure, model, 'failure summary before key')
   done()
 }
+
+test('audit rejects the branch Master before checkout despite case-insensitive Actions conditions', () => {
+  const config = workflow(audit)
+  checkAudit(config)
+  const guard = config.jobs.audit.steps[0]
+  const check = ref => spawnSync('bash', ['-e', '-c', guard.run], { env: { GITHUB_REF: ref } }).status
+  assert.equal(check('refs/heads/master'), 0)
+  assert.equal(check('refs/heads/Master'), 1)
+})
 
 test('scheduled and manual audits preserve the snapshot before granting the agent access to Issues on master', () => {
   checkAudit(workflow(audit))
@@ -684,6 +699,8 @@ for (const [rule, change] of [
   ['actions/upload-artifact unexpected continue-on-error', job => {
     job.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'))['continue-on-error'] = true
   }],
+  ['failure summary unexpected env', job => { command(job, '"$GITHUB_STEP_SUMMARY"').env = token }],
+  ['failure summary if', job => { command(job, '"$GITHUB_STEP_SUMMARY"').if = 'always()' }],
   ['analyze unexpected if', job => { command(job, ' analyze').if = 'always()' }],
   ['if', job => { job.if = "github.event_name == 'workflow_dispatch'" }],
   ['concurrency', (_, config) => { config.concurrency['cancel-in-progress'] = true }],
