@@ -11,6 +11,7 @@ BOOKING = {
     "startAt": "2026-12-08T10:00:00+03:00",
     "guestName": "Анна",
     "email": "anna@example.com",
+    "topic": "Разобрать резюме",
 }
 
 
@@ -49,6 +50,7 @@ def test_retry_after_midnight_returns_original_meeting(calendar: LiveServer):
         "meetingTypeName": "Знакомство",
         "startAt": "2026-12-08T10:00:00+03:00",
         "endAt": "2026-12-08T10:30:00+03:00",
+        "topic": "Разобрать резюме",
     }
     assert created["id"]
     calendar.set_now("2026-12-07T21:00:00Z")
@@ -112,6 +114,8 @@ def test_changed_request_cannot_reuse_key(calendar: LiveServer):
         {"startAt": "2026-12-08T12:00:00+03:00"},
         {"guestName": "Анна"},
         {"email": "ann@example.com"},
+        {"topic": "Подготовиться к собеседованию"},
+        {"topic": "Разобрать  резюме"},
     ):
         assert_problem(
             confirm(calendar, key, **({"guestName": " Анна"} | change)),

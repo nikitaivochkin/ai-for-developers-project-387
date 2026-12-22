@@ -1,4 +1,4 @@
-import { formatMeetingTime } from "@/entities/meeting";
+import { formatMeetingTime, MeetingTopic } from "@/entities/meeting";
 import type { Meeting } from "@/shared/api";
 import { moscowCalendarDate } from "../lib/calendar";
 import { BookingSummary } from "./BookingSummary";
@@ -20,13 +20,14 @@ export function BookingResult({ meeting, freeSlots, onBookAgain }: Props) {
       />
       <section
         aria-labelledby="confirmed-heading"
-        className="space-y-4 rounded-2xl border border-slate-200 bg-slate-100 p-5 text-center shadow-sm"
+        className="min-w-0 space-y-4 rounded-2xl border border-slate-200 bg-slate-100 p-5 text-center shadow-sm"
       >
         <h2 id="confirmed-heading" className="text-2xl font-semibold text-slate-950">
           Запись подтверждена
         </h2>
-        <p>{meeting.meetingTypeName}</p>
+        <p className="break-words [overflow-wrap:anywhere]">{meeting.meetingTypeName}</p>
         <p>{formatMeetingTime(meeting)}</p>
+        <MeetingTopic topic={meeting.topic} />
         <button
           type="button"
           className="w-full rounded-lg bg-orange-600 px-4 py-2 font-medium text-white"

@@ -22,11 +22,17 @@ const meeting = #{
   meetingTypeName: "Знакомство",
   startAt: start,
   endAt: end,
+  topic: "Разобрать резюме",
 };
 const contacts = #{ guestName: "Анна", email: "anna@example.com" };
 const confirmation = #{
   key: "bba3b54e-d410-4f4f-916c-c3ec47f03144",
-  input: #{ meetingTypeId: "intro", startAt: start, ...contacts },
+  input: #{
+    meetingTypeId: "intro",
+    startAt: start,
+    ...contacts,
+    topic: "Разобрать резюме",
+  },
 };
 
 model Created<T> {

@@ -1,11 +1,21 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { getFieldMessage, type ApiError, type TimeInterval } from "@/shared/api";
 import { useConfirmMeeting } from "../api/booking.mutation";
+import { meetingTopicError, meetingTopicMessages, trimMeetingTopic } from "../lib/topic";
 
 const contactsSchema = z.object({
+  topic: z
+    .string()
+    .superRefine((value, ctx) => {
+      const error = meetingTopicError(value);
+      if (error) {
+        ctx.addIssue({ code: "custom", message: meetingTopicMessages[error] });
+      }
+    })
+    .transform(trimMeetingTopic),
   guestName: z.string().trim().min(1, getFieldMessage("required")),
   email: z.email({ pattern: z.regexes.unicodeEmail, error: getFieldMessage("invalid_email") }),
 });
@@ -28,13 +38,14 @@ export function useBookingConfirmation(
 ) {
   const form = useForm<GuestContacts>({
     resolver: zodResolver(contactsSchema),
-    defaultValues: { guestName: "", email: "" },
+    defaultValues: { topic: "", guestName: "", email: "" },
     mode: "onSubmit",
     reValidateMode: "onChange",
   });
 
   const mutation = useConfirmMeeting();
   const sending = useRef(false);
+  const [multilineTopic, setMultilineTopic] = useState(false);
   const retryable =
     mutation.error?.kind === "network" ||
     (mutation.error?.status !== undefined &&
@@ -43,6 +54,14 @@ export function useBookingConfirmation(
 
   function submit(values: GuestContacts) {
     if (!slot || sending.current) return;
+    if (multilineTopic) {
+      form.setError(
+        "topic",
+        { type: "multiline", message: meetingTopicMessages.multiline },
+        { shouldFocus: true },
+      );
+      return;
+    }
     sending.current = true;
 
     const attempt =
@@ -59,7 +78,7 @@ export function useBookingConfirmation(
         if (code === "slot_taken" || code === "date_outside_booking_window") onConflict(code);
         if (code === "validation_failed") {
           let first = true;
-          for (const field of ["guestName", "email"] as const) {
+          for (const field of ["topic", "guestName", "email"] as const) {
             const message = fieldMessage(error, "/" + field);
             if (message) {
               form.setError(field, { type: "server", message }, { shouldFocus: first });
@@ -74,10 +93,42 @@ export function useBookingConfirmation(
     });
   }
 
+  function rejectMultilineTopic(value: string) {
+    setMultilineTopic(true);
+    reset();
+    // Keep the pasted text invalid so the line break is not silently removed.
+    form.setValue("topic", value, {
+      shouldValidate: true,
+      shouldDirty: true,
+      shouldTouch: true,
+    });
+  }
+
+  function handleTopicEdit(value: string) {
+    // Replacing the selection can leave the same visible text as the sanitized input.
+    if (multilineTopic || (!form.formState.isSubmitted && form.formState.errors.topic)) {
+      setMultilineTopic(false);
+      form.setValue("topic", value, { shouldValidate: true });
+    }
+    // Edge-only whitespace edits keep the normalized topic, so the current attempt stays retryable.
+    if (trimMeetingTopic(value) !== mutation.variables?.confirmMeetingInput.topic) reset();
+  }
+
+  function clearMultilineTopic() {
+    setMultilineTopic(false);
+  }
+
+  function reset() {
+    mutation.reset();
+  }
+
   return {
     form,
     submit,
-    reset: mutation.reset,
+    reset,
+    rejectMultilineTopic,
+    handleTopicEdit,
+    clearMultilineTopic,
     isPending: mutation.isPending,
     meeting: mutation.data,
     error: mutation.error,

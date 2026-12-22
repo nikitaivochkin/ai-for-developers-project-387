@@ -31,7 +31,7 @@ handlers = CalendarApi()
 
 @router.get(
     "/api/booking-window",
-    response_model_exclude_none=True,
+    response_model_exclude_unset=True,
     responses={
         200: {"description": "The request has succeeded.", "model": BookingWindow},
         500: {"description": "Server error", "model": InternalError},
@@ -45,7 +45,7 @@ def get_booking_window(
 
 @router.get(
     "/api/health",
-    response_model_exclude_none=True,
+    response_model_exclude_unset=True,
     responses={
         200: {"description": "The request has succeeded.", "model": Health200Response},
     },
@@ -58,7 +58,7 @@ def health(
 
 @router.get(
     "/api/meeting-types",
-    response_model_exclude_none=True,
+    response_model_exclude_unset=True,
     responses={
         200: {"description": "The request has succeeded.", "model": List[MeetingType]},
         500: {"description": "Server error", "model": InternalError},
@@ -72,7 +72,7 @@ def list_meeting_types(
 
 @router.post(
     "/api/meeting-types",
-    response_model_exclude_none=True,
+    response_model_exclude_unset=True,
     responses={
         201: {"description": "The request has succeeded and a new resource has been created as a result.", "model": MeetingType},
         409: {"description": "The request conflicts with the current state of the server.", "model": TypeIdTaken},
@@ -91,7 +91,7 @@ def create_meeting_type(
 
 @router.get(
     "/api/meeting-types/{id}/availability",
-    response_model_exclude_none=True,
+    response_model_exclude_unset=True,
     responses={
         200: {"description": "The request has succeeded.", "model": List[CalendarDay]},
         404: {"description": "The server cannot find the requested resource.", "model": TypeNotFound},
@@ -111,7 +111,7 @@ def list_calendar_days(
 
 @router.get(
     "/api/meeting-types/{id}/slots",
-    response_model_exclude_none=True,
+    response_model_exclude_unset=True,
     responses={
         200: {"description": "The request has succeeded.", "model": List[TimeInterval]},
         404: {"description": "The server cannot find the requested resource.", "model": TypeNotFound},
@@ -131,7 +131,7 @@ def list_free_intervals(
 
 @router.post(
     "/api/meetings",
-    response_model_exclude_none=True,
+    response_model_exclude_unset=True,
     responses={
         200: {"description": "The request has succeeded.", "model": Meeting},
         201: {"description": "The request has succeeded and a new resource has been created as a result.", "model": Meeting},
@@ -154,7 +154,7 @@ def confirm_meeting(
 
 @router.get(
     "/api/meetings/upcoming",
-    response_model_exclude_none=True,
+    response_model_exclude_unset=True,
     responses={
         200: {"description": "The request has succeeded.", "model": List[UpcomingMeeting]},
         500: {"description": "Server error", "model": InternalError},

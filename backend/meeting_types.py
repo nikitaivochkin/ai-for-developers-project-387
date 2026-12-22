@@ -3,22 +3,24 @@ import sqlite3
 from database import connect
 from generated.models.meeting_type import MeetingType
 from generated.models.meeting_type_input import MeetingTypeInput
+from meeting_topic import TRIM_WHITESPACE
 from problems import ApiProblem
 
 
 def trim_meeting_description(value: str) -> str:
     # Unicode White_Space plus U+FEFF, as defined by MeetingDescription.
-    whitespace = (
-        "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
-        "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
-    )
-    return value.strip(whitespace)
+    return value.strip(TRIM_WHITESPACE)
 
 
 def meeting_type_from_row(row: sqlite3.Row) -> MeetingType:
     # Older databases can store either NULL or blank text for an absent description.
     description = trim_meeting_description(row["description"] or "") or None
-    return MeetingType.model_validate({**dict(row), "description": description})
+    data = dict(row)
+    if description is None:
+        data.pop("description", None)
+    else:
+        data["description"] = description
+    return MeetingType.model_validate(data)
 
 
 def list_meeting_types() -> list[MeetingType]:

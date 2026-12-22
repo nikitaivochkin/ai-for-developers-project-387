@@ -203,6 +203,7 @@ def test_calendar_accounts_for_other_types_and_adjacent_starts(
             "startAt": "2026-12-08T10:00:00+03:00",
             "guestName": "Анна",
             "email": "anna@example.com",
+            "topic": "Разобрать резюме",
         },
         {"Idempotency-Key": "cbba86f9-4b98-4c02-807b-7a887b8db881"},
     )

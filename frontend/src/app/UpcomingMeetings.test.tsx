@@ -15,6 +15,7 @@ const schedule = [
     endAt: "2026-12-08T07:30:00Z",
     guestName: "Анна",
     email: "anna@example.com",
+    topic: "Разобрать резюме",
   },
   {
     id: "9a62acbd-1ba9-48d9-a22d-3094ed4eeb98",
@@ -24,6 +25,7 @@ const schedule = [
     endAt: "2026-12-08T11:15:00+03:00",
     guestName: "Борис",
     email: "boris?team#1@example.com",
+    topic: null,
   },
 ];
 
@@ -45,6 +47,7 @@ it("opens the owner schedule from the header and shows each guest with their Mos
   const anna = within(rows[0]);
   anna.getByText(/8 декабря 2026.*10:00–10:30 по Москве/);
   anna.getByText("Знакомство");
+  anna.getByText("Разобрать резюме");
   anna.getByText("Анна");
   expect(anna.getByRole("link", { name: "anna@example.com" }).getAttribute("href")).toBe(
     "mailto:anna@example.com",
@@ -52,6 +55,7 @@ it("opens the owner schedule from the header and shows each guest with their Mos
   const boris = within(rows[1]);
   boris.getByText(/8 декабря 2026.*10:30–11:15 по Москве/);
   boris.getByText("Консультация");
+  boris.getByText("Тема не указана");
   boris.getByText("Борис");
   expect(boris.getByRole("link", { name: "boris?team#1@example.com" }).getAttribute("href")).toBe(
     "mailto:boris%3Fteam%231@example.com",
@@ -107,6 +111,56 @@ it.each(["visibilitychange", "pageshow"])(
     screen.getByText("Предстоящих встреч нет");
   },
 );
+
+it("shows exactly the missing-topic label for null and absent topics without description fallback", async () => {
+  vi.setSystemTime(new Date("2026-12-08T09:59:59+03:00"));
+  const legacySchedule = [
+    {
+      ...schedule[0],
+      id: "legacy-null",
+      topic: null,
+      description: "Описание типа из старой версии",
+    },
+    {
+      ...schedule[1],
+      id: "legacy-absent",
+      description: "Другое описание типа",
+      topic: undefined,
+    },
+  ];
+  server.use(http.get("*/api/meetings/upcoming", () => HttpResponse.json(legacySchedule)));
+  window.history.replaceState(null, "", "/meetings/upcoming");
+  renderPage(<App />);
+
+  const rows = await screen.findAllByRole("listitem");
+  expect(rows).toHaveLength(2);
+  const labels = screen.getAllByText("Тема не указана", { exact: true });
+  expect(labels).toHaveLength(2);
+  for (const [index, row] of rows.entries()) {
+    expect(within(row).getByText("Тема не указана", { exact: true }).textContent).toBe(
+      "Тема не указана",
+    );
+    expect(labels[index].textContent).toBe("Тема не указана");
+  }
+  expect(screen.queryByText("Описание типа из старой версии")).toBeNull();
+  expect(screen.queryByText("Другое описание типа")).toBeNull();
+});
+
+it("shows a continuous 200 code point topic in full", async () => {
+  vi.setSystemTime(new Date("2026-12-08T09:59:59+03:00"));
+  const longTopic = "я".repeat(200);
+  expect(Array.from(longTopic)).toHaveLength(200);
+  server.use(
+    http.get("*/api/meetings/upcoming", () =>
+      HttpResponse.json([{ ...schedule[0], topic: longTopic }]),
+    ),
+  );
+  window.history.replaceState(null, "", "/meetings/upcoming");
+  renderPage(<App />);
+
+  const topic = await screen.findByText(longTopic, { exact: true });
+  expect(topic.textContent).toBe(longTopic);
+});
 
 it("shows the empty state when the owner opens a schedule without meetings", async () => {
   server.use(http.get("*/api/meetings/upcoming", () => HttpResponse.json([])));

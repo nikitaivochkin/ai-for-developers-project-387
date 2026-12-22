@@ -20,6 +20,17 @@ scalar DurationMinutes extends int32;
 @format("email")
 scalar EmailAddress extends string;
 
+/** Краткая тема конкретного звонка: одна строка, 1–200 кодовых точек Unicode
+ * после удаления пробельных символов по краям. Переносы строк запрещены
+ * в исходном значении, а внутренние U+0085, U+2028 и U+2029 недопустимы
+ * после обрезки краёв. Ограничение длины не задано декоратором: OpenAPI
+ * применил бы его к исходной строке до обрезки и отклонил бы допустимые
+ * значения с краевыми пробелами. Сервер проверяет длину после нормализации. */
+// В Python $ совпадает и перед финальным LF. Здесь после темы не должно оставаться символов.
+@minLength(1)
+@pattern("^[\\u0009\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*[^\\u000a\\u000d\\u000b\\u000c\\u0085\\u2028\\u2029]*[\\u0009\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*(?![\\s\\S])")
+scalar MeetingTopic extends string;
+
 @format("uuid")
 scalar IdempotencyKey extends string;
 
@@ -77,6 +88,11 @@ model ConfirmMeetingInput {
   startAt: offsetDateTime;
 
   ...GuestContacts;
+
+  /** Тема конкретной встречи. На транспорте поле необязательно, чтобы старый
+   * повтор без темы мог дойти до проверки идемпотентности; для новой записи
+   * сервер требует непустую тему. */
+  topic?: MeetingTopic | null;
 }
 
 /** Ответ гостю при создании и при повторном получении той же встречи. */
@@ -85,6 +101,9 @@ model Meeting {
   meetingTypeId: MeetingTypeId;
   meetingTypeName: NonBlankText;
   ...TimeInterval;
+
+  /** Тема встречи; null для встречи, созданной до появления темы. */
+  topic: MeetingTopic | null;
 }
 
 model UpcomingMeeting {

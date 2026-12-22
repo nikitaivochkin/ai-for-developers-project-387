@@ -22,7 +22,7 @@ import json
 
 from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
-from typing import Any, ClassVar, Dict, List
+from typing import Any, ClassVar, Dict, List, Optional
 from typing_extensions import Annotated
 try:
     from typing import Self
@@ -38,7 +38,8 @@ class Meeting(BaseModel):
     meeting_type_name: Annotated[str, Field(strict=True)] = Field(description="После удаления пробелов по краям остаётся хотя бы один непробельный символ.", alias="meetingTypeName")
     start_at: datetime = Field(alias="startAt")
     end_at: datetime = Field(alias="endAt")
-    __properties: ClassVar[List[str]] = ["id", "meetingTypeId", "meetingTypeName", "startAt", "endAt"]
+    topic: Optional[Annotated[str, Field(min_length=1, strict=True)]] = Field(description="Тема встречи; null для встречи, созданной до появления темы.")
+    __properties: ClassVar[List[str]] = ["id", "meetingTypeId", "meetingTypeName", "startAt", "endAt", "topic"]
 
     @field_validator('meeting_type_id')
     def meeting_type_id_validate_regular_expression(cls, value):
@@ -52,6 +53,16 @@ class Meeting(BaseModel):
         """Validates the regular expression"""
         if not re.match(r"\S", value):
             raise ValueError(r"must validate the regular expression /\S/")
+        return value
+
+    @field_validator('topic')
+    def topic_validate_regular_expression(cls, value):
+        """Validates the regular expression"""
+        if value is None:
+            return value
+
+        if not re.match(r"^[\u0009\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[^\u000a\u000d\u000b\u000c\u0085\u2028\u2029]*[\u0009\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?![\s\S])", value):
+            raise ValueError(r"must validate the regular expression /^[\u0009\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[^\u000a\u000d\u000b\u000c\u0085\u2028\u2029]*[\u0009\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?![\s\S])/")
         return value
 
     model_config = {
@@ -91,6 +102,11 @@ class Meeting(BaseModel):
             },
             exclude_none=True,
         )
+        # set to None if topic (nullable) is None
+        # and model_fields_set contains the field
+        if self.topic is None and "topic" in self.model_fields_set:
+            _dict['topic'] = None
+
         return _dict
 
     @classmethod
@@ -107,7 +123,8 @@ class Meeting(BaseModel):
             "meetingTypeId": obj.get("meetingTypeId"),
             "meetingTypeName": obj.get("meetingTypeName"),
             "startAt": obj.get("startAt"),
-            "endAt": obj.get("endAt")
+            "endAt": obj.get("endAt"),
+            "topic": obj.get("topic")
         })
         return _obj
 

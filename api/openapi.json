@@ -393,7 +393,8 @@
                       "meetingTypeId": "intro",
                       "meetingTypeName": "Знакомство",
                       "startAt": "2026-12-08T10:00:00+03:00",
-                      "endAt": "2026-12-08T10:30:00+03:00"
+                      "endAt": "2026-12-08T10:30:00+03:00",
+                      "topic": "Разобрать резюме"
                     }
                   }
                 }
@@ -415,7 +416,8 @@
                       "meetingTypeId": "intro",
                       "meetingTypeName": "Знакомство",
                       "startAt": "2026-12-08T10:00:00+03:00",
-                      "endAt": "2026-12-08T10:30:00+03:00"
+                      "endAt": "2026-12-08T10:30:00+03:00",
+                      "topic": "Разобрать резюме"
                     }
                   }
                 }
@@ -533,7 +535,8 @@
                     "meetingTypeId": "intro",
                     "startAt": "2026-12-08T10:00:00+03:00",
                     "guestName": "Анна",
-                    "email": "anna@example.com"
+                    "email": "anna@example.com",
+                    "topic": "Разобрать резюме"
                   }
                 },
                 "Ответ на повтор": {
@@ -542,7 +545,8 @@
                     "meetingTypeId": "intro",
                     "startAt": "2026-12-08T10:00:00+03:00",
                     "guestName": "Анна",
-                    "email": "anna@example.com"
+                    "email": "anna@example.com",
+                    "topic": "Разобрать резюме"
                   }
                 },
                 "Первая запись": {
@@ -551,7 +555,8 @@
                     "meetingTypeId": "intro",
                     "startAt": "2026-12-08T10:00:00+03:00",
                     "guestName": "Анна",
-                    "email": "anna@example.com"
+                    "email": "anna@example.com",
+                    "topic": "Разобрать резюме"
                   }
                 }
               }
@@ -583,6 +588,7 @@
                     "meetingTypeName": "Знакомство",
                     "startAt": "2026-12-08T10:00:00+03:00",
                     "endAt": "2026-12-08T10:30:00+03:00",
+                    "topic": "Разобрать резюме",
                     "guestName": "Анна",
                     "email": "anna@example.com"
                   }
@@ -715,6 +721,16 @@
           },
           "email": {
             "$ref": "#/components/schemas/EmailAddress"
+          },
+          "topic": {
+            "type": "string",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MeetingTopic"
+              }
+            ],
+            "nullable": true,
+            "description": "Тема конкретной встречи. На транспорте поле необязательно, чтобы старый\nповтор без темы мог дойти до проверки идемпотентности; для новой записи\nсервер требует непустую тему."
           }
         }
       },
@@ -915,7 +931,8 @@
           "meetingTypeId",
           "meetingTypeName",
           "startAt",
-          "endAt"
+          "endAt",
+          "topic"
         ],
         "properties": {
           "id": {
@@ -934,6 +951,16 @@
           "endAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "topic": {
+            "type": "string",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MeetingTopic"
+              }
+            ],
+            "nullable": true,
+            "description": "Тема встречи; null для встречи, созданной до появления темы."
           }
         },
         "description": "Ответ гостю при создании и при повторном получении той же встречи."
@@ -942,6 +969,12 @@
         "type": "string",
         "pattern": "^[\\s\\S]*[^\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]",
         "description": "Для описания пробельными считаются Unicode White_Space и U+FEFF."
+      },
+      "MeetingTopic": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[\\u0009\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*[^\\u000a\\u000d\\u000b\\u000c\\u0085\\u2028\\u2029]*[\\u0009\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*(?![\\s\\S])",
+        "description": "Краткая тема конкретного звонка: одна строка, 1–200 кодовых точек Unicode\nпосле удаления пробельных символов по краям. Переносы строк запрещены\nв исходном значении, а внутренние U+0085, U+2028 и U+2029 недопустимы\nпосле обрезки краёв. Ограничение длины не задано декоратором: OpenAPI\nприменил бы его к исходной строке до обрезки и отклонил бы допустимые\nзначения с краевыми пробелами. Сервер проверяет длину после нормализации."
       },
       "MeetingType": {
         "type": "object",
@@ -1216,6 +1249,7 @@
           "meetingTypeName",
           "startAt",
           "endAt",
+          "topic",
           "guestName",
           "email"
         ],
@@ -1236,6 +1270,16 @@
           "endAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "topic": {
+            "type": "string",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MeetingTopic"
+              }
+            ],
+            "nullable": true,
+            "description": "Тема встречи; null для встречи, созданной до появления темы."
           },
           "guestName": {
             "$ref": "#/components/schemas/NonBlankText"

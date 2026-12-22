@@ -14,6 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from database import migrate
 from generated.apis.default_api import confirm_meeting, router
+from meeting_topic import missing_topic_error
 from problems import ApiProblem, field_error
 from schedule.confirmation import collect_time_error
 
@@ -81,6 +82,12 @@ def invalid_request(request: Request, exc: RequestValidationError) -> JSONRespon
     ]
     if request.scope.get("endpoint") is confirm_meeting:
         collect_time_error(exc.body, errors)
+        if (
+            isinstance(exc.body, dict)
+            and "topic" not in exc.body
+            and not any(error.get("pointer") == "/topic" for error in errors)
+        ):
+            errors.append(missing_topic_error())
     return ApiProblem("validation_failed", errors=errors).response()
 
 

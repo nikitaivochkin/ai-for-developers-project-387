@@ -102,6 +102,10 @@ export interface ConfirmMeetingInput {
      */
     'guestName': string;
     'email': string;
+    /**
+     * Тема конкретной встречи. На транспорте поле необязательно, чтобы старый повтор без темы мог дойти до проверки идемпотентности; для новой записи сервер требует непустую тему.
+     */
+    'topic'?: string | null;
 }
 export interface DateOutsideWindow {
     'type': DateOutsideWindowTypeEnum;
@@ -259,6 +263,10 @@ export interface Meeting {
     'meetingTypeName': string;
     'startAt': string;
     'endAt': string;
+    /**
+     * Тема встречи; null для встречи, созданной до появления темы.
+     */
+    'topic': string | null;
 }
 /**
  * Каноническое представление для ответа на создание и для каталога.
@@ -454,6 +462,10 @@ export interface UpcomingMeeting {
     'meetingTypeName': string;
     'startAt': string;
     'endAt': string;
+    /**
+     * Тема встречи; null для встречи, созданной до появления темы.
+     */
+    'topic': string | null;
     /**
      * После удаления пробелов по краям остаётся хотя бы один непробельный символ.
      */

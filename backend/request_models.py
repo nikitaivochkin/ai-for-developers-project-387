@@ -11,6 +11,7 @@ from generated.models.confirm_meeting_input import (
 from generated.models.meeting_type_input import (
     MeetingTypeInput as GeneratedMeetingTypeInput,
 )
+from meeting_topic import normalize_meeting_topic
 from meeting_types import trim_meeting_description
 
 __all__ = ["ConfirmMeetingInput", "MeetingTypeInput"]
@@ -42,6 +43,13 @@ class MeetingTypeInput(GeneratedMeetingTypeInput):
 
 class ConfirmMeetingInput(GeneratedConfirmMeetingInput):
     model_config = ConfigDict(validate_by_name=False, validate_by_alias=True)
+
+    @field_validator("topic", mode="before")
+    @classmethod
+    def normalize_topic(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Enter a meeting topic.")
+        return normalize_meeting_topic(value) if isinstance(value, str) else value
 
     @field_validator("guest_name")
     @classmethod
