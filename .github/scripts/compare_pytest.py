@@ -14,15 +14,25 @@ def expected_assertion(item, error, expected):
     tb = error.__traceback__
     while tb.tb_next:
         tb = tb.tb_next
-    # Reject helpers, explicit raises and ambiguous markers.
-    lines = [
-        node.lineno
+    if tb.tb_frame.f_code is not item.obj.__code__:
+        return False
+    # A traceback line can fall inside a multiline assert or cover several statements.
+    sources = [
+        node
         for node in ast.walk(ast.parse(item.path.read_bytes()))
+        if isinstance(node, (ast.Assert, ast.Raise))
+    ]
+    markers = [
+        node
+        for node in sources
         if isinstance(node, ast.Assert)
         and isinstance(node.msg, ast.Constant)
         and node.msg.value == expected
     ]
-    return tb.tb_frame.f_code is item.obj.__code__ and lines == [tb.tb_lineno]
+    on_line = [
+        node for node in sources if node.lineno <= tb.tb_lineno <= node.end_lineno
+    ]
+    return len(markers) == 1 and on_line == markers
 
 
 class Reporter:

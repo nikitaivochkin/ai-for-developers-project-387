@@ -222,6 +222,30 @@ test('raising the expected message manually cannot substitute for the assertion'
   assert.equal(report.versions[0].results.test_booking, 'AssertionError')
 })
 
+test('rejects an explicit raise on the same line as the expected assert', t => {
+  const source = `
+from slots import available
+
+def test_booking():
+    if not available(10): assert True, 'slot already taken'; raise AssertionError('slot already taken')
+`
+  const { status, report } = fixture(t, source).run()
+  assert.deepEqual(report.versions.map(v => v.results.test_booking), ['AssertionError', 'passed'])
+  assert.equal(report.ok, false)
+  assert.equal(status, 1)
+})
+
+test('accepts an expected assert with a multiline condition', t => {
+  const source = scenario.replace('assert available(10)', `assert (
+        available(10)
+        and available(11)
+    )`)
+  const { status, report } = fixture(t, source).run()
+  assert.deepEqual(report.versions.map(v => v.results.test_booking), ['expected_failure', 'passed'])
+  assert.equal(report.ok, true)
+  assert.equal(status, 0)
+})
+
 test('a dependency that is missing during collection is not a failed assertion', t => {
   const source = scenario + '\nif not available(10): import absent_package\n'
   const { status, report } = fixture(t, source).run()
