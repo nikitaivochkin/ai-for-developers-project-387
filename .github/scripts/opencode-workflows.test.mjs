@@ -209,7 +209,7 @@ function agentSteps(job) {
     env: { ...token, BASE_SHA: '${{ steps.target.outputs.sha }}', BRANCH: '${{ steps.target.outputs.branch }}' },
   })
   const model = script('run work', {
-    id: 'run', 'timeout-minutes': 21,
+    id: 'run', 'timeout-minutes': 92,
     env: {
       ...token,
       ADMISSION: '${{ steps.budget.outputs.admission }}',
@@ -361,7 +361,7 @@ function validate({ entry: caller, session: called, agent: settings, others }) {
     uses: './.github/workflows/opencode-session.yml',
     secrets: { OPENCODE_API_KEY: '${{ secrets.OPENCODE_API_KEY }}', AGENT_GITHUB_TOKEN: '${{ secrets.AGENT_GITHUB_TOKEN }}' },
   })
-  runner(session + ' agent', agent, 45, { ...writeComments, actions: 'read' }, {
+  runner(session + ' agent', agent, 115, { ...writeComments, actions: 'read' }, {
     outputs: {
       attempt: '${{ github.run_attempt }}',
       branch: '${{ steps.target.outputs.branch }}', sha: '${{ steps.target.outputs.sha }}',
@@ -535,7 +535,7 @@ for (const [rule, change] of [
 }
 
 rejects(session + ' agent run work timeout-minutes', ({ session }) => {
-  command(session.jobs.agent, 'run work')['timeout-minutes'] = 20
+  command(session.jobs.agent, 'run work')['timeout-minutes'] = 90
 })
 rejects(session + ' agent reply env', ({ session }) => {
   delete command(session.jobs.agent, ' reply').env.RUN_FAILURE

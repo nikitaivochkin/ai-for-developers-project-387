@@ -13,7 +13,7 @@ permissions: {}
 jobs:
   agent:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 115
     permissions:
       contents: read
       actions: read
@@ -91,8 +91,8 @@ jobs:
         run: node control/.github/scripts/opencode.mjs verify
       - name: Run OpenCode
         id: run
-        # Allow a minute beyond the CLI deadline for usage readings and diagnostics.
-        timeout-minutes: 21
+        # Allow two minutes beyond the CLI deadline for usage readings and diagnostics.
+        timeout-minutes: 92
         env:
           GH_TOKEN: ${{ github.token }}
           ADMISSION: ${{ steps.budget.outputs.admission }}

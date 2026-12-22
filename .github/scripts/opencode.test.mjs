@@ -230,7 +230,7 @@ for (const [category, code, diagnosis, reason] of [
   })
 }
 
-test('a twenty-minute deadline stops a stalled CLI and warns before a manual retry', t => {
+test('a ninety-minute deadline stops the manual CLI and warns before a retry', t => {
   const run = runner(t)
   appendFileSync(join(run.cwd, 'history.mjs'), `
     import { writeFileSync } from 'node:fs'
@@ -242,9 +242,24 @@ test('a twenty-minute deadline stops a stalled CLI and warns before a manual ret
     }
   `)
   fakeCLI(run.cwd, "setTimeout(() => fs.writeFileSync('late-action', ''), 1500)")
-  checkFailure(run, 'timeout', /20 минут.*частичн.*проверьте.*перед повтор/i, 'timeout')
-  assert.equal(readFileSync(join(run.cwd, 'deadline'), 'utf8'), '1200000')
+  checkFailure(run, 'timeout', /90 минут.*частичн.*проверьте.*перед повтор/i, 'timeout')
+  assert.equal(readFileSync(join(run.cwd, 'deadline'), 'utf8'), '5400000')
   assert.equal(existsSync(join(run.cwd, 'late-action')), false)
+})
+
+test('the default CLI deadline for review and triage stays at twenty minutes', async t => {
+  const { cwd, env } = runner(t)
+  fakeCLI(cwd, 'setTimeout(() => process.exit(1), 5000)')
+  const schedule = setTimeout
+  const deadlines = []
+  t.mock.method(globalThis, 'setTimeout', (stop, delay, ...args) => {
+    deadlines.push(delay)
+    return schedule(stop, 100, ...args)
+  })
+  await assert.rejects(runOpenCode({ number: 42, model }, 'hello', { cwd, env }), {
+    code: 'timeout', message: /20 минут/,
+  })
+  assert.deepEqual(deadlines, [1_200_000])
 })
 
 test('failure to write the diagnosis keeps the original log message and hides the exception', t => {
@@ -263,7 +278,7 @@ test('an unknown run failure code cannot inject a diagnosis into the reply', t =
   env.RUN_FAILURE = 'timeout\nprivate'
   const comment = reply(cwd, env, step).body.body
   assert.match(comment, /не смог выполнить запрос/)
-  assert.doesNotMatch(comment, /private|20 минут/)
+  assert.doesNotMatch(comment, /private|90 минут/)
 })
 
 test('an answer containing the model credential cannot be published', t => {
