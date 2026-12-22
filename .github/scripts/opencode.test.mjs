@@ -60,6 +60,9 @@ function runner(t, event = issue) {
     GITHUB_OUTPUT: join(cwd, 'output'),
     RUNNER_TEMP: cwd,
     AGENT_OUTCOME: 'success',
+    OPENCODE_API_KEY: 'fixture-key',
+    GITHUB_RUN_ID: '456',
+    GITHUB_RUN_ATTEMPT: '3',
   }
   const github = join(cwd, 'history.mjs')
   env.GH_TOKEN = 'actions-token'
@@ -176,6 +179,9 @@ function checkFailure({ cwd, env, step }, category, diagnosis) {
   env.RUN_FAILURE = output.trim().slice('failure='.length)
   const comment = reply(cwd, env, step).body.body
   assert.ok(comment.includes('https://github.com/octocat/calendar/actions/runs/456'))
+  const reason = category === 'spawn' ? 'infra' : category === 'timeout' || category === 'provider_timeout' ? 'timeout' : 'agent_failed'
+  assert.ok(comment.startsWith(reason), comment)
+  assert.match(comment, /actions\/runs\/456\/attempts\/3/)
   for (const text of [result.stdout + result.stderr, comment]) {
     assert.match(text, diagnosis)
     assert.doesNotMatch(text, /private|Partial|actions-token|fixture-key|raw-data|Switch to --kimi/)
@@ -187,7 +193,7 @@ function checkFailure({ cwd, env, step }, category, diagnosis) {
 
 for (const [event, errorType, category, diagnosis] of [
   ['error', 'provider.rate-limit', 'provider', /провайдер/i],
-  ['error', 'provider.timeout', 'provider', /провайдер/i],
+  ['error', 'provider.timeout', 'provider_timeout', /провайдер/i],
   ['retry', 'provider.transport', 'provider', /провайдер/i],
   ['retry', undefined, 'retry', /повтор/i],
   ['error', 'unknown', 'session', /ошибк.*сесси/i],
@@ -497,4 +503,28 @@ test('failure to write the summary preserves the answer and warns without exposi
   assert.equal((await run()).answer, 'Done')
   assert.match(warnings.join(''), /Go Usage/)
   assert.doesNotMatch(warnings.join(''), /fixture-key|EISDIR/)
+})
+
+test('issue admission needs no Actions history and a missing key stops before the CLI', t => {
+  const { env, cwd, step } = runner(t)
+  assert.equal(step('admit').status, 0)
+  assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), 'admission=456/3\n')
+  env.OPENCODE_API_KEY = ''
+  fakeCLI(cwd, "answer('should not start')")
+  assert.equal(step('run').status, 1)
+  env.AGENT_OUTCOME = 'failure'
+  assert.match(reply(cwd, env, step).body.body, /^infra/)
+  assert.equal(existsSync(join(cwd, 'calls')), false)
+})
+
+test('Actions outage gives a safe infrastructure reply without a model call', t => {
+  const { env, cwd, step } = runner(t, { ...issue, issue: { ...issue.issue, pull_request: {} } })
+  appendFileSync(join(cwd, 'history.mjs'), "\nglobalThis.fetch = async () => new Response('private', {status: 503})")
+  fakeCLI(cwd, "answer('should not start')")
+  assert.equal(step('admit').status, 1)
+  env.AGENT_OUTCOME = 'failure'
+  const body = reply(cwd, env, step).body.body
+  assert.match(body, /^infra/)
+  assert.doesNotMatch(body, /private|fixture-key|actions-token/)
+  assert.equal(existsSync(join(cwd, 'calls')), false)
 })

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fakeCLI } from './fake-cli.mjs'
 import { fileURLToPath } from 'node:url'
 
 const repository = 'octocat/calendar'
@@ -26,6 +27,7 @@ function runner(t, event) {
     GITHUB_TRIGGERING_ACTOR: 'octocat', GITHUB_RUN_ID: '481',
     GITHUB_EVENT_NAME: event.pull_request ? 'pull_request_review_comment' : 'issue_comment',
     GITHUB_EVENT_PATH: join(cwd, 'event'), GITHUB_OUTPUT: join(cwd, 'output'),
+    OPENCODE_API_KEY: 'fixture-key', GITHUB_RUN_ATTEMPT: '1',
     GH_TOKEN: 'actions-token', NODE_OPTIONS: '--import=' + join(cwd, 'mock.mjs'),
   }
   writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify(event))
@@ -38,6 +40,18 @@ function runner(t, event) {
         appendFileSync('replies', JSON.stringify({ url, ...JSON.parse(options.body) }))
         return new Response('', { status: 201 })
       }
+      if (url.includes('/actions/workflows/opencode.yml/runs?')) {
+        return Response.json({ total_count: data.runs.length, workflow_runs: data.runs })
+      }
+      const attempt = url.match(/actions\\/runs\\/(\\d+)\\/attempts\\/(\\d+)\\/jobs/)
+      if (attempt) {
+        if (data.runs.find(run => run.id === Number(attempt[1])).status === 'queued')
+          return Response.json({ total_count: 0, jobs: [] })
+        const job = { id: 1, run_id: Number(attempt[1]), run_attempt: Number(attempt[2]),
+          name: 'session / agent', conclusion: 'cancelled',
+          steps: [{ name: 'OpenCode admission', conclusion: 'success' }] }
+        return Response.json({ total_count: 1, jobs: [job] })
+      }
       if (url.includes('/comments?')) return Response.json([])
       if (url === 'https://api.github.com/repos/octocat/calendar/git/ref/heads/master')
         return Response.json({ ref: 'refs/heads/master', object: { sha: data.sha } })
@@ -47,8 +61,8 @@ function runner(t, event) {
       return new Response('', { status: 404 })
     }
   `)
-  function github(pull, sha) {
-    writeFileSync(join(cwd, 'github'), JSON.stringify({ pull, sha }))
+  function github(pull, sha, runs) {
+    writeFileSync(join(cwd, 'github'), JSON.stringify({ pull, sha, runs }))
   }
   github({ state: 'open', head }, head.sha)
   function step(mode, ...args) {
@@ -375,3 +389,59 @@ for (const credential of ['OPENCODE_API_KEY', 'GH_TOKEN']) {
     })
   }
 }
+
+test('two commands waiting for the last slot start only one CLI and report the latest head on refusal', t => {
+  const earlier = Array.from({ length: 4 }, (_, i) => ({
+    id: i + 1, run_attempt: 1, display_title: 'OpenCode manual #12 issue_comment-' + i,
+  }))
+  const first = { id: 481, run_attempt: 1, display_title: 'OpenCode manual #12 issue_comment-83' }
+  const second = { status: 'queued', id: 482, run_attempt: 1, display_title: 'OpenCode manual #12 pull_request_review_comment-83' }
+  const queued = [runner(t, general), runner(t, review)]
+  const runs = [...earlier, first, second]
+  // The caller holds the PR queue through publication. The waiting run has no agent job yet.
+  const [a, b] = queued
+  b.env.GITHUB_RUN_ID = '482'
+  for (const { cwd } of queued) fakeCLI(cwd, "answer('Done')")
+  a.github({ state: 'open', head }, head.sha, runs)
+  const admit = a.step('admit')
+  assert.equal(admit.status, 0)
+  assert.equal(admit.output, 'admission=481/1\n')
+  a.env.ADMISSION = admit.output.trim().split('=')[1]
+  assert.equal(a.step('run').status, 0)
+  assert.equal(readFileSync(join(a.cwd, 'calls'), 'utf8').trim().split('\n').length, 1)
+
+  const sha = 'c'.repeat(40)
+  first.status = 'completed'
+  second.status = 'in_progress'
+  b.github({ state: 'open', head: { ...head, sha } }, sha, runs)
+  const denied = b.step('admit')
+  assert.equal(denied.status, 1)
+  assert.equal(denied.output, 'failure=limit_exhausted\n')
+  // Even direct invocation with a stale admission must fail closed.
+  b.env.ADMISSION = '482/1'
+  b.env.GITHUB_RUN_ATTEMPT = '2'
+  assert.equal(b.step('run').status, 1)
+  b.env.GITHUB_RUN_ATTEMPT = '1'
+  b.env.AGENT_OUTCOME = 'failure'
+  b.env.ADMISSION_FAILURE = denied.output.trim().split('=')[1]
+  assert.equal(b.step('reply').status, 0)
+  const { body, url } = JSON.parse(readFileSync(join(b.cwd, 'replies')))
+  assert.match(url, /comments\/81\/replies$/)
+  assert.match(body, /limit_exhausted/)
+  assert.match(body, /нужен человек/)
+  assert.ok(body.includes(sha))
+  assert.match(body, /actions\/runs\/482\/attempts\/1/)
+  assert.doesNotMatch(body, /actions-token|fixture-key/)
+  assert.equal(existsSync(join(b.cwd, 'calls')), false)
+})
+
+test('an exhausted PR still reports its last head after the branch was deleted', t => {
+  const { env, cwd, step, github } = runner(t, general)
+  github({ state: 'closed', head }, null)
+  env.AGENT_OUTCOME = 'failure'
+  env.ADMISSION_FAILURE = 'limit_exhausted'
+  assert.equal(step('reply').status, 0)
+  const { body } = JSON.parse(readFileSync(join(cwd, 'replies')))
+  assert.ok(body.includes(head.sha))
+  assert.match(body, /limit_exhausted/)
+})
