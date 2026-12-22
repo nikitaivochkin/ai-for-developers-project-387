@@ -257,8 +257,9 @@ def paste_text(page: Page, locator: Locator, text: str) -> None:
     )
 
 
+@pytest.mark.parametrize("submit_before_edit", [False, True])
 def test_multiline_topic_paste_is_rejected_and_corrected(
-    frontend_url: str, live_server: LiveServer
+    frontend_url: str, live_server: LiveServer, submit_before_edit: bool
 ) -> None:
     create_meeting_type(live_server, "intro", 30)
     with sync_playwright() as playwright:
@@ -268,11 +269,9 @@ def test_multiline_topic_paste_is_rejected_and_corrected(
         guest.get_by_label("Имя").fill("Анна")
         guest.get_by_label("Email").fill("anna@example.com")
         topic = guest.get_by_label("Тема встречи")
-        paste_text(guest, topic, "Разобрать\nрезюме")
         error = guest.get_by_text(
             "Тема должна быть одной строкой без переносов.", exact=True
         )
-        expect(error).to_be_visible()
         requests: list[str] = []
 
         def record(request: Request) -> None:
@@ -283,18 +282,24 @@ def test_multiline_topic_paste_is_rejected_and_corrected(
                 requests.append(request.url)
 
         guest.on("request", record)
-        guest.get_by_role("button", name="Подтвердить запись").click()
-        guest.wait_for_timeout(200)
+        paste_text(guest, topic, "Разобрать \nрезюме")
         expect(error).to_be_visible()
+        if submit_before_edit:
+            guest.get_by_role("button", name="Подтвердить запись").click()
+            guest.wait_for_timeout(200)
+            expect(error).to_be_visible()
         assert requests == []
         assert guest.get_by_role("region", name="Запись подтверждена").count() == 0
 
-        topic.fill("Разобрать резюме")
+        topic.select_text()
+        guest.keyboard.insert_text("Разобрать резюме")
+        expect(topic).to_have_value("Разобрать резюме")
         expect(error).to_have_count(0)
         guest.get_by_role("button", name="Подтвердить запись").click()
         confirmation = guest.get_by_role("region", name="Запись подтверждена")
         expect(confirmation).to_be_visible()
         expect(confirmation.get_by_text("Разобрать резюме", exact=True)).to_be_visible()
+        assert len(requests) == 1
         browser.close()
 
 

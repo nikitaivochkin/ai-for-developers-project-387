@@ -1,6 +1,5 @@
 const edgeWhitespace = /^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu;
 const lineBreak = /[\n\r\v\f]/;
-const allLineBreaks = /[\n\r\v\f]/g;
 const innerLineSeparators = /[\u0085\u2028\u2029]/;
 
 export const meetingTopicMessages = {
@@ -13,10 +12,6 @@ export type MeetingTopicError = keyof typeof meetingTopicMessages;
 
 export function hasLineBreak(value: string) {
   return lineBreak.test(value);
-}
-
-export function stripLineBreaks(value: string) {
-  return value.replace(allLineBreaks, "");
 }
 
 export function trimMeetingTopic(value: string) {

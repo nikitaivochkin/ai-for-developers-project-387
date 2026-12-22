@@ -4,12 +4,7 @@ import { z } from "zod";
 import { useRef, useState } from "react";
 import { getFieldMessage, type ApiError, type TimeInterval } from "@/shared/api";
 import { useConfirmMeeting } from "../api/booking.mutation";
-import {
-  meetingTopicError,
-  meetingTopicMessages,
-  stripLineBreaks,
-  trimMeetingTopic,
-} from "../lib/topic";
+import { meetingTopicError, meetingTopicMessages, trimMeetingTopic } from "../lib/topic";
 
 const contactsSchema = z.object({
   topic: z
@@ -51,7 +46,6 @@ export function useBookingConfirmation(
   const mutation = useConfirmMeeting();
   const sending = useRef(false);
   const [multilineTopic, setMultilineTopic] = useState(false);
-  const rejectedMultilineValue = useRef<string | null>(null);
   const retryable =
     mutation.error?.kind === "network" ||
     (mutation.error?.status !== undefined &&
@@ -100,7 +94,6 @@ export function useBookingConfirmation(
   }
 
   function rejectMultilineTopic(value: string) {
-    rejectedMultilineValue.current = stripLineBreaks(value);
     setMultilineTopic(true);
     reset();
     // Keep the pasted text invalid so the line break is not silently removed.
@@ -112,16 +105,16 @@ export function useBookingConfirmation(
   }
 
   function handleTopicEdit(value: string) {
-    if (multilineTopic && rejectedMultilineValue.current === value) return true;
-    rejectedMultilineValue.current = null;
-    setMultilineTopic(false);
+    // Replacing the selection can leave the same visible text as the sanitized input.
+    if (multilineTopic || (!form.formState.isSubmitted && form.formState.errors.topic)) {
+      setMultilineTopic(false);
+      form.setValue("topic", value, { shouldValidate: true });
+    }
     // Edge-only whitespace edits keep the normalized topic, so the current attempt stays retryable.
     if (trimMeetingTopic(value) !== mutation.variables?.confirmMeetingInput.topic) reset();
-    return false;
   }
 
   function clearMultilineTopic() {
-    rejectedMultilineValue.current = null;
     setMultilineTopic(false);
   }
 

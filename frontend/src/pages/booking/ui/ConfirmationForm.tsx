@@ -11,7 +11,7 @@ type Props = {
   retryable: boolean;
   onContactsChange: () => void;
   onMultilineTopicPaste: (value: string) => void;
-  onTopicEdit: (value: string) => boolean;
+  onTopicEdit: (value: string) => void;
   onChangeSlot: () => void;
   pending: boolean;
   onSubmit: (values: GuestContacts) => void;
@@ -34,7 +34,6 @@ export function ConfirmationForm({
     handleSubmit,
     formState: { errors },
   } = form;
-  const topicRegistration = register("topic");
 
   function handleTopicPaste(event: ClipboardEvent<HTMLInputElement>) {
     const text = event.clipboardData.getData("text/plain");
@@ -79,11 +78,8 @@ export function ConfirmationForm({
           autoComplete="off"
           readOnly={pending}
           className="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2"
-          {...topicRegistration}
-          onChange={(event) => {
-            if (onTopicEdit(event.target.value)) return;
-            topicRegistration.onChange(event);
-          }}
+          {...register("topic")}
+          onInput={(event) => onTopicEdit(event.currentTarget.value)}
           onPaste={handleTopicPaste}
           aria-invalid={Boolean(errors.topic)}
           aria-describedby={errors.topic ? "topic-error" : "topic-hint"}

@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from conftest import LiveServer
 from pydantic import ValidationError
 
@@ -37,6 +38,18 @@ def test_contract_accepts_200_code_point_topic_with_edge_whitespace() -> None:
     assert (
         "maxLength" not in topic_schema and parsed is not None and parsed.topic == topic
     ), "Contract rejects a 200 code point topic with edge whitespace"
+
+
+def test_contract_rejects_topic_with_final_newline() -> None:
+    with pytest.raises(ValidationError) as error:
+        confirm_meeting_input_model()(
+            meetingTypeId="intro",
+            startAt="2026-12-08T10:00:00+03:00",
+            guestName="Анна",
+            email="anna@example.com",
+            topic="Разобрать резюме\n",
+        )
+    assert [issue["loc"] for issue in error.value.errors()] == [("topic",)]
 
 
 def test_server_still_rejects_topic_over_200_code_points_after_trimming(
