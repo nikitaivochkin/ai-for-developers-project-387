@@ -1,0 +1,104 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+export function editsDigest() {
+  const dir = join(process.env.RUNNER_TEMP, 'edits')
+  const hashes = ['changes.patch', 'publication.json'].map(file =>
+    createHash('sha256').update(readFileSync(join(dir, file))).digest('hex'))
+  return hashes.join('.')
+}
+
+export function publicationFor() {
+  const path = join(process.env.RUNNER_TEMP, 'edits', 'publication.json')
+  return JSON.parse(readFileSync(path, 'utf8'))
+}
+
+function number(value) {
+  return Number.isSafeInteger(value) && value > 0
+}
+
+// Closing references belong to the structured list only, never to prose or a commit.
+function text(value) {
+  return typeof value === 'string' && value.length > 0 && value === value.trim() &&
+    !/[\x00-\x1f]|\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b:?\s*(?:#|https?:|[\w.-]+\/[\w.-]+#)/i.test(value)
+}
+
+export function validatePublication(task, info, paths) {
+  const { message, comparison, reason, specification, tickets, approval, closes } = info
+  if (![message, info.review, info.risk, info.affected, info.coverage, info.revert, info.recovery, info.data].every(text) ||
+      !/^(?:feat|fix|docs|ci|build|refactor|perf|test|style|chore|revert)(?:\([\w./-]+\))?!?: \S/.test(message) ||
+      message.length > 180 || /#\d/.test(message)) throw new Error('Invalid publication details')
+
+  if (comparison === null) {
+    const runtime = paths.some(path => /^(?:api\/|backend\/(?!tests\/)|frontend\/(?!tests\/))/.test(path))
+    if (runtime || /^(feat|fix)\b/.test(message) || !text(reason)) throw new Error('Comparison required')
+  } else if (!['feature', 'fix'].includes(comparison?.kind) ||
+      (/^fix\b/.test(message) && comparison.kind !== 'fix')) {
+    throw new Error('Invalid comparison')
+  }
+
+  if (task.pr) return
+  const linked = new Set([task.number])
+  if (/\bimplement-spec\b/i.test(task.request) || specification != null || approval || tickets?.length) {
+    const prefix = 'https://github.com/' + process.env.GITHUB_REPOSITORY + '/issues/'
+    if (!number(specification) || !text(approval) || !approval.startsWith(prefix) ||
+        !/^[1-9]\d*#issuecomment-[1-9]\d*$/.test(approval.slice(prefix.length)) ||
+        !Array.isArray(tickets) || !tickets.length) throw new Error('Missing specification or approval')
+    linked.add(specification)
+    for (const ticket of tickets) {
+      if (!number(ticket.number) || linked.has(ticket.number) || !text(ticket.result)) throw new Error('Invalid ticket')
+      linked.add(ticket.number)
+    }
+  }
+  if (!Array.isArray(closes) || new Set(closes).size !== closes.length ||
+      !closes.every(id => linked.has(id))) throw new Error('Unknown issue')
+}
+
+export function subject(task, branch, info) {
+  const source = branch.match(/^opencode\/issue-([1-9]\d*)-\d+$/)?.[1] ?? task.number
+  return `${info.message} (#${source})`
+}
+
+export function description(task, info, commentId) {
+  const { GITHUB_REPOSITORY, GITHUB_RUN_ID, CHECK_ATTEMPT, CHECKED_SHA, BRANCH } = process.env
+  const repo = 'https://github.com/' + GITHUB_REPOSITORY
+  const run = `${repo}/actions/runs/${GITHUB_RUN_ID}/attempts/${CHECK_ATTEMPT}`
+  const lines = []
+  if (task.pr) {
+    lines.push('## ' + subject(task, BRANCH, info))
+  } else {
+    lines.push('## Задачи', '', 'Обращение #' + task.number)
+    if (info.specification) {
+      lines.push('Спецификация #' + info.specification, `[Согласование владельца](${info.approval})`, '')
+      for (const ticket of info.tickets) lines.push(`- #${ticket.number} — ${ticket.result}`)
+    } else {
+      lines.push(`[Поручение владельца](${repo}/issues/${task.number}#issuecomment-${commentId})`)
+    }
+  }
+  lines.push('', '## Риск', '', info.risk, '', 'Кого затронет — ' + info.affected,
+    '', 'Почему достаточно проверок — ' + info.coverage,
+    '', '## Откат', '', info.revert, '', 'Проверка восстановления — ' + info.recovery,
+    '', 'Сохранённые данные — ' + info.data,
+    '', '## Проверки', '', 'Внутреннее ревью — ' + info.review,
+    '', `- [\`mise run check\` прошёл](${run}) для \`${CHECKED_SHA}\`.`,
+    comparisonResult(info),
+    `- [Проверить задание chromium после push](${repo}/commit/${CHECKED_SHA}/checks). Артефакт \`browser-${CHECKED_SHA}-<попытка>\`.`)
+  if (!task.pr && info.closes.length) lines.push('', ...info.closes.map(id => 'Closes #' + id))
+  return lines.join('\n')
+}
+
+export function comparisonResult(info) {
+  const {
+    GITHUB_REPOSITORY, GITHUB_RUN_ID, CHECK_ATTEMPT, CHECKED_SHA, BASE_SHA, COMPARISON_URL,
+  } = process.env
+  if (!/^[1-9]\d*$/.test(CHECK_ATTEMPT) || !/^[a-f0-9]{40}$/.test(CHECKED_SHA)) {
+    throw new Error('Missing check result')
+  }
+  if (!info.comparison) return `- Сравнение версий не применимо. ${info.reason}`
+  const prefix = `https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts/`
+  if (!COMPARISON_URL?.startsWith(prefix) || !/^\d+$/.test(COMPARISON_URL.slice(prefix.length))) {
+    throw new Error('Missing comparison report')
+  }
+  return `- [comparison-${CHECKED_SHA}-${CHECK_ATTEMPT}](${COMPARISON_URL}) — сравнение с \`${BASE_SHA}\`.`
+}

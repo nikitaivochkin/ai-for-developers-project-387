@@ -46,3 +46,13 @@ test('a PR conversation must be available before acting on a request to continue
   t.mock.method(globalThis, 'fetch', async () => new Response('private error', { status: 403 }))
   await assert.rejects(promptFor(task, { issue: { ...pull, pull_request: {} }, comment }), /Discussion unavailable/)
 })
+
+test('an outdated line comment supplies its original position and diff to the developer', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json([]))
+  const prompt = await promptFor(task, {
+    pull_request: pull,
+    comment: { ...comment, path: 'backend/main.py', line: null, original_line: 42, diff_hunk: '-removed' },
+  })
+  assert.match(prompt, /"path":"backend\/main.py","line":42/)
+  assert.match(prompt, /-removed/)
+})

@@ -3,7 +3,8 @@ import { appendFileSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promptFor } from './prompt.mjs'
-import { commitChanges, createPullRequest, pullRequest, stagedPatch, targetFor } from './branches.mjs'
+import { commitChanges, createPullRequest, pullRequest, stagedPatch, targetFor, updatePullRequest } from './branches.mjs'
+import { editsDigest } from './publication.mjs'
 import { budget } from './budget.mjs'
 import { withUsage } from './go-usage.mjs'
 
@@ -178,9 +179,14 @@ async function main(mode, cwd) {
   }
   if (mode === 'prepare') {
     const target = { branch: env.BRANCH, sha: env.BASE_SHA }
-    const sha = commitChanges(task, target, cwd, event.comment.created_at, mode)
+    const { sha, comparison } = await commitChanges(task, target, cwd, event.comment.created_at, mode)
+    appendFileSync(env.GITHUB_OUTPUT, 'edits=' + editsDigest() + '\n')
+    if (comparison) appendFileSync(env.GITHUB_OUTPUT, 'comparison=true\n')
     appendFileSync(env.GITHUB_OUTPUT, `sha=${sha}\n`)
     return
+  }
+  if (['push', 'create', 'update'].includes(mode) && env.CHECKED_EDITS !== editsDigest()) {
+    throw new Error('Edits changed after check')
   }
   if (mode === 'target' || mode === 'verify' || mode === 'push') {
     const target = await targetFor(task)
@@ -190,12 +196,13 @@ async function main(mode, cwd) {
     } else if (env.BASE_SHA !== target.sha || env.BRANCH !== target.branch) {
       throw new Error('Target changed')
     } else if (mode === 'push') {
-      commitChanges(task, target, cwd, event.comment.created_at, mode)
+      await commitChanges(task, target, cwd, event.comment.created_at, mode)
     }
     return
   }
+  if (mode === 'update') return updatePullRequest(task)
   if (mode === 'create') {
-    appendFileSync(env.GITHUB_OUTPUT, `url=${createPullRequest(task)}\n`)
+    appendFileSync(env.GITHUB_OUTPUT, `url=${await createPullRequest(task, event.comment.id)}\n`)
     return
   }
   const file = join(env.RUNNER_TEMP, 'opencode-answer')
@@ -204,13 +211,28 @@ async function main(mode, cwd) {
     if (!env.OPENCODE_API_KEY?.trim()) throw new Error('Missing model credential')
     const prompt = await promptFor(task, event)
     const { answer: result, attachment } = await runOpenCode(task, prompt, { cwd })
-    const answer = result.replace(/(?:^|\r?\n)OPENCODE_PUBLISH$/, '').trimEnd()
+    let answer = result.replace(/(?:^|\r?\n)OPENCODE_PUBLISH$/, '').trimEnd()
     if (!answer) throw new RunFailure('invalid')
     const patch = answer !== result && cwd ? stagedPatch(cwd, attachment) : null
     if ([env.OPENCODE_API_KEY, env.GH_TOKEN].some(value => value && (answer.includes(value) || patch?.includes(value)))) {
       throw new RunFailure('unsafe')
     }
-    if (patch?.length) {
+    if (answer !== result) {
+      if (!patch?.length) throw new RunFailure('invalid')
+      const split = answer.lastIndexOf('\n')
+      let publication
+      try {
+        publication = JSON.parse(answer.slice(split + 1))
+      } catch {
+        throw new RunFailure('invalid')
+      }
+      answer = answer.slice(0, split).trimEnd()
+      if (split < 1 || !answer) throw new RunFailure('invalid')
+      const metadata = JSON.stringify(publication)
+      if ([env.OPENCODE_API_KEY, env.GH_TOKEN].some(value => value && metadata.includes(value))) {
+        throw new RunFailure('unsafe')
+      }
+      writeFileSync(join(env.RUNNER_TEMP, 'publication.json'), metadata, { flag: 'wx', mode: 0o600 })
       writeFileSync(join(env.RUNNER_TEMP, 'changes.patch'), patch, { flag: 'wx', mode: 0o600 })
       appendFileSync(env.GITHUB_OUTPUT, `changed=true\nanswer=${Buffer.from(answer).toString('base64')}\n`)
     }

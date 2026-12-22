@@ -35,7 +35,13 @@ function runner(t, event) {
     import { readFileSync, appendFileSync } from 'node:fs'
     globalThis.fetch = async (url, options) => {
       const data = JSON.parse(readFileSync('github'))
+      if (options.headers.Authorization === 'Bearer pr-token' && url.endsWith('/git/ref/heads/opencode/issue-12-481'))
+        return Response.json({ ref: 'refs/heads/opencode/issue-12-481', object: { sha: data.sha } })
       if (options.headers.Authorization !== 'Bearer actions-token') throw new Error('wrong token')
+      if (options.method === 'PATCH' && url === 'https://api.github.com/repos/octocat/calendar/pulls/12') {
+        appendFileSync('updates', options.body)
+        return Response.json({ ...data.pull, ...JSON.parse(options.body) })
+      }
       if (options.method === 'POST') {
         appendFileSync('replies', JSON.stringify({ url, ...JSON.parse(options.body) }))
         return new Response('', { status: 201 })
@@ -52,6 +58,10 @@ function runner(t, event) {
           steps: [{ name: 'OpenCode admission', conclusion: 'success' }] }
         return Response.json({ total_count: 1, jobs: [job] })
       }
+      if (url.endsWith('/issues/comments/100')) return Response.json({
+        html_url: 'https://github.com/octocat/calendar/issues/12#issuecomment-100',
+        user: { login: data.pull?.approver ?? 'octocat', type: 'User' },
+      })
       if (url.includes('/comments?')) return Response.json([])
       if (url === 'https://api.github.com/repos/octocat/calendar/git/ref/heads/master')
         return Response.json({ ref: 'refs/heads/master', object: { sha: data.sha } })
@@ -144,6 +154,17 @@ function checkout(t, event, ref = head.ref) {
   return { ...fixture, git }
 }
 
+const publication = {
+  message: 'docs(calendar): уточнить правила записи',
+  specification: 13, approval: 'https://github.com/octocat/calendar/issues/12#issuecomment-100',
+  tickets: [{ number: 14, result: 'Уточнены правила записи' }, { number: 15, result: 'Осталось проверить миграцию' }],
+  closes: [14], review: 'Проверены ссылки и примеры',
+  risk: 'Ошибка в расписании', affected: 'Гости', coverage: 'Примеры проверяют смежные интервалы',
+  revert: 'git revert коммита', recovery: 'Сверить прежний пример', data: 'Данные не меняются',
+  comparison: null, reason: 'Меняется только документация',
+}
+const ready = 'Ready\n' + JSON.stringify(publication) + '\nOPENCODE_PUBLISH'
+
 function finalAnswer(text) {
   const messageID = 'final'
   const events = [
@@ -164,7 +185,7 @@ test('only staged edits cross runners, with trusted config and no PAT in OpenCod
         process.env.OPENCODE_CONFIG !== '/trusted/opencode.json' ||
         process.env.OPENCODE_CONFIG_PROJECT_DISABLE !== '1') process.exit(1)
     fs.writeFileSync('notes', 'private')
-    ${finalAnswer('Ready\nOPENCODE_PUBLISH')}
+    ${finalAnswer(ready)}
   `, { mode: 0o700 })
   writeFileSync(join(cwd, 'work', 'README.md'), 'updated\n')
   git('-C', 'work', 'add', 'README.md')
@@ -172,15 +193,17 @@ test('only staged edits cross runners, with trusted config and no PAT in OpenCod
   assert.equal(result.status, 0)
   assert.equal(result.output, 'changed=true\nanswer=UmVhZHk=\n')
   assert.equal(readFileSync(join(cwd, 'opencode-answer'), 'utf8'), 'Ready')
+  assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'publication.json'))), publication)
   const patch = readFileSync(join(cwd, 'changes.patch'), 'utf8')
   assert.match(patch, /\+updated/)
   assert.doesNotMatch(patch, /private|notes/)
 })
 
-function patchFor(fixture) {
+function patchFor(fixture, info = publication) {
   const { cwd, git } = fixture
   writeFileSync(join(cwd, 'work', 'README.md'), 'updated\n')
   mkdirSync(join(cwd, 'edits'))
+  writeFileSync(join(cwd, 'edits', 'publication.json'), JSON.stringify(info))
   writeFileSync(join(cwd, 'edits', 'changes.patch'), git('-C', 'work', 'diff') + '\n')
 }
 
@@ -192,14 +215,16 @@ test('without a successful check SHA no staged changes can reach the remote', t 
   assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH), env.BASE_SHA)
 })
 
-function checkedPatch(fixture) {
+function checkedPatch(fixture, info) {
   const { env, git, step } = fixture
-  patchFor(fixture)
+  patchFor(fixture, info)
   git('clone', 'origin', 'candidate')
   const result = step('prepare', 'candidate')
   assert.equal(result.status, 0)
+  env.CHECK_ATTEMPT = '2'
   env.CHECKED_SHA = git('-C', 'candidate', 'rev-parse', 'HEAD')
-  assert.equal(result.output, `sha=${env.CHECKED_SHA}\n`)
+  env.CHECKED_EDITS = result.output.match(/^edits=(.+)$/m)[1]
+  assert.ok(result.output.includes('sha=' + env.CHECKED_SHA + '\n'))
   assert.equal(git('-C', 'candidate', 'status', '--short'), '')
   assert.equal(readFileSync(join(fixture.cwd, 'candidate', 'README.md'), 'utf8'), 'updated\n')
 }
@@ -210,6 +235,17 @@ test('a modified patch between checks and publication cannot reach the remote', 
   checkedPatch(fixture)
   const patch = join(cwd, 'edits', 'changes.patch')
   writeFileSync(patch, readFileSync(patch, 'utf8').replace('+updated', '+changed'))
+  assert.equal(step('push', 'send').status, 1)
+  assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH), env.BASE_SHA)
+})
+
+test('changing only the message after verification prevents publication', t => {
+  const fixture = checkout(t, general)
+  const { cwd, env, git, step } = fixture
+  checkedPatch(fixture)
+  writeFileSync(join(cwd, 'edits', 'publication.json'), JSON.stringify({
+    ...publication, message: 'docs(calendar): уточнить правила отмены',
+  }))
   assert.equal(step('push', 'send').status, 1)
   assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH), env.BASE_SHA)
 })
@@ -229,7 +265,8 @@ test('publication pushes a new agent commit to the issue branch or only the veri
     assert.equal(git('-C', 'origin', 'show', env.BRANCH + ':README.md'), 'updated')
     assert.equal(git('-C', 'origin', 'log', '-1', '--format=%an', env.BRANCH), 'opencode-agent')
     assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH + '^'), env.BASE_SHA)
-    assert.match(git('-C', 'origin', 'log', '-1', '--format=%s', env.BRANCH), /\(#12\)$/)
+    assert.equal(git('-C', 'origin', 'log', '-1', '--format=%s', env.BRANCH),
+      'docs(calendar): уточнить правила записи (#12)')
   }
 })
 
@@ -255,7 +292,9 @@ test('a racing deletion or issue branch collision cannot be overwritten by the p
 
 test('only issue changes open one PR with an explicit branch, base and the dedicated token', t => {
   for (const event of [issue, general, review]) {
-    const { cwd, env, step } = runner(t, event)
+    const fixture = checkout(t, event)
+    const { cwd, env, step } = fixture
+    checkedPatch(fixture)
     const log = join(cwd, 'gh-call')
     const url = 'https://github.com/octocat/calendar/pull/15'
     writeFileSync(join(cwd, 'gh'), `#!${process.execPath}
@@ -267,6 +306,9 @@ test('only issue changes open one PR with an explicit branch, base and the dedic
     assert.equal(step('create').status, 1)
     assert.equal(existsSync(log), false)
     env.BRANCH = 'opencode/issue-12-481'
+    assert.equal(step('create').status, 1)
+    assert.equal(existsSync(log), false)
+    fixture.github(null, env.CHECKED_SHA)
     const created = step('create')
     if (event !== issue) {
       assert.equal(existsSync(log), false)
@@ -278,6 +320,15 @@ test('only issue changes open one PR with an explicit branch, base and the dedic
     assert.equal(args[args.indexOf('--base') + 1], 'master')
     assert.equal(args[args.indexOf('--head') + 1], 'opencode/issue-12-481')
     assert.equal(args[args.indexOf('--repo') + 1], repository)
+    assert.equal(args[args.indexOf('--title') + 1], 'docs(calendar): уточнить правила записи (#12)')
+    const body = args[args.indexOf('--body') + 1]
+    for (const evidence of [
+      '#12', '#13', publication.approval, '#14', '#15', ...publication.tickets.map(t => t.result),
+      publication.review, publication.risk, publication.affected, publication.coverage, publication.revert,
+      publication.recovery, publication.data, publication.reason, 'mise run check', env.CHECKED_SHA,
+      'https://github.com/octocat/calendar/actions/runs/481/attempts/2', 'browser-' + env.CHECKED_SHA,
+    ]) assert.ok(body.includes(evidence), evidence)
+    assert.deepEqual(body.match(/^Closes #\d+$/gm), ['Closes #14'])
   }
 })
 
@@ -335,7 +386,7 @@ test('a broad git add excludes only the actual attachment and preserves similar 
     if (!process.argv.includes('--file')) process.exit(1)
     require('node:fs').writeFileSync('.opencode-example.txt', 'example')
     require('node:child_process').execFileSync('git', ['add', '-A'])
-    ${finalAnswer('Ready\nOPENCODE_PUBLISH')}
+    ${finalAnswer(ready)}
   `, { mode: 0o700 })
   const result = step('run', 'work')
   assert.equal(result.status, 0)
@@ -446,4 +497,125 @@ test('an exhausted PR still reports its last head after the branch was deleted',
   const { body } = JSON.parse(readFileSync(join(cwd, 'replies')))
   assert.ok(body.includes(head.sha))
   assert.match(body, /limit_exhausted/)
+})
+
+test('preparation rejects incomplete results, arbitrary closing links and missing comparisons', t => {
+  const fixture = checkout(t, issue)
+  const { cwd, env, git, step } = fixture
+  writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({
+    ...issue, comment: { ...comment, body: '/oc implement-spec #13' },
+  }))
+  patchFor(fixture)
+  const path = join(cwd, 'edits', 'publication.json')
+  let index = 0
+  for (const invalid of [
+    { message: 'обновления' }, { message: 'docs: change\nCloses #18' },
+    { message: 'docs: test (#999)' }, { message: 'feat(ui)!: новое поведение' },
+    { message: 'fix: исправить ошибку' }, { comparison: undefined }, { reason: '' },
+    { affected: '' }, { coverage: ' ' }, { review: null }, { recovery: undefined }, { data: '' },
+    { approval: 'https://github.com/other/calendar/issues/12#issuecomment-100' },
+    { specification: null }, { tickets: [] }, { closes: [14, 16] },
+    { risk: 'Resolves: octocat/calendar#999' }, { revert: 'fixes https://github.com/octocat/calendar/issues/20' },
+    { tickets: [{ number: 14, result: 'Closes #999' }] },
+  ]) {
+    writeFileSync(path, JSON.stringify({ ...publication, ...invalid }))
+    const target = 'candidate-' + index++
+    git('clone', 'origin', target)
+    assert.equal(step('prepare', target).status, 1, JSON.stringify(invalid))
+    assert.equal(git('-C', target, 'rev-parse', 'HEAD'), env.BASE_SHA)
+  }
+})
+
+test('a runtime edit needs comparison even under a docs commit type', t => {
+  const fixture = checkout(t, issue)
+  const { cwd, git, step } = fixture
+  patchFor(fixture)
+  git('clone', 'origin', 'candidate')
+  mkdirSync(join(cwd, 'work', 'backend'))
+  writeFileSync(join(cwd, 'work', 'backend', 'main.py'), 'print(1)\n')
+  git('-C', 'work', 'add', 'README.md', 'backend')
+  writeFileSync(join(cwd, 'edits', 'changes.patch'), git('-C', 'work', 'diff', '--cached') + '\n')
+  assert.equal(step('prepare', 'candidate').status, 1)
+  const comparison = { kind: 'feature', file: 'backend/tests/test_new.py', test: 'test_new', expected: 'added' }
+  writeFileSync(join(cwd, 'edits', 'publication.json'), JSON.stringify({ ...publication, comparison }))
+  git('clone', 'origin', 'fresh')
+  const result = step('prepare', 'fresh')
+  assert.equal(result.status, 0)
+  assert.match(result.output, /^comparison=true$/m)
+})
+
+test('substituting the PR evidence without changing the commit stops the push', t => {
+  const fixture = checkout(t, general)
+  const { cwd, git, step, env } = fixture
+  checkedPatch(fixture)
+  writeFileSync(join(cwd, 'edits', 'publication.json'), JSON.stringify({
+    ...publication, reason: 'Заменено после проверки',
+  }))
+  assert.equal(step('push', 'send').status, 1)
+  assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH), env.BASE_SHA)
+})
+
+
+test('an approval written by another user cannot authorize a specification PR', t => {
+  const fixture = checkout(t, issue)
+  const { github, env, step, git } = fixture
+  checkedPatch(fixture)
+  github({ approver: 'foreign' }, env.BASE_SHA)
+  assert.equal(step('push', 'send').status, 1)
+  assert.equal(git('-C', 'origin', 'branch', '--list', env.BRANCH), '')
+})
+
+test('both PR command types append evidence to the latest owner text for the checked head only', t => {
+  for (const event of [general, review]) {
+    const fixture = checkout(t, event)
+    const { cwd, env, step, github } = fixture
+    checkedPatch(fixture, {
+      ...publication, message: 'fix(api): сохранить выбранное время',
+      comparison: {
+        kind: 'fix', file: 'backend/tests/test_retry.py', test: 'test_retry',
+        expected: 'wrong time', neighbor: 'test_success',
+      },
+    })
+    env.GITHUB_RUN_ATTEMPT = '3'
+    assert.equal(step('push', 'send').status, 1, 'missing artifact URL')
+    env.COMPARISON_URL = 'https://github.com/octocat/calendar/actions/runs/481/artifacts/903'
+    assert.equal(step('push', 'send').status, 0)
+    const path = join(cwd, 'updates')
+    assert.equal(step('update').status, 1, 'stale head')
+    assert.equal(existsSync(path), false)
+    const body = 'Введение владельца\n\n## Проверки\nСтарые результаты\n\nCloses #12\n\nДополнение владельца'
+    github({ state: 'open', head: { ...head, sha: env.CHECKED_SHA }, body }, env.CHECKED_SHA)
+    assert.equal(step('update').status, 0)
+    const patch = JSON.parse(readFileSync(path))
+    assert.deepEqual(Object.keys(patch), ['body'])
+    assert.ok(patch.body.startsWith(body + '\n\n'))
+    assert.deepEqual(patch.body.match(/^Closes #\d+$/gm), ['Closes #12'])
+    assert.match(patch.body, /сохранить выбранное время/)
+    assert.ok(patch.body.includes(env.COMPARISON_URL))
+    assert.ok(patch.body.includes('comparison-' + env.CHECKED_SHA + '-2'))
+    assert.ok(patch.body.includes(env.BASE_SHA))
+    assert.ok(patch.body.includes('/actions/runs/481/attempts/2'))
+  }
+})
+
+test('a publication marker without staged edits cannot post private metadata to the discussion', t => {
+  const { cwd, step } = checkout(t, issue)
+  fakeCLI(cwd, 'answer(' + JSON.stringify(ready) + ')')
+  const result = step('run', 'work')
+  assert.equal(result.output, 'failure=invalid\n')
+  for (const file of ['changes.patch', 'publication.json', 'opencode-answer']) {
+    assert.equal(existsSync(join(cwd, file)), false)
+  }
+})
+
+test('changing the live source after a successful check stops publication', t => {
+  for (const event of [issue, general, review]) {
+    const fixture = checkout(t, event)
+    const { github, git, step, env } = fixture
+    checkedPatch(fixture)
+    github({ state: 'open', head }, head.sha)
+    assert.equal(step('push', 'send').status, 1)
+    assert.equal(git('-C', 'origin', 'branch', '--list', env.BRANCH), event === issue ? '' : env.BRANCH)
+    if (event !== issue) assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH), env.BASE_SHA)
+  }
 })
