@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,12 +43,18 @@ jobs:
       - name: Run OpenCode
         timeout-minutes: 21
         env:
+          GH_TOKEN: ${{ github.token }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_CONFIG_CONTENT: >-
             {"permissions":[
               {"action":"*","resource":"*","effect":"deny"},
               {"action":"read","resource":"*","effect":"allow"},
               {"action":"glob","resource":"*","effect":"allow"},
-              {"action":"grep","resource":"*","effect":"allow"}],
+              {"action":"grep","resource":"*","effect":"allow"},
+              {"action":"shell","resource":"gh repo view ${{ github.repository }} --json nameWithOwner","effect":"allow"},
+              {"action":"shell","resource":"gh api --method GET repos/${{ github.repository }}/issues *","effect":"allow"},
+              {"action":"shell","resource":"gh api --method GET repos/${{ github.repository }}/issues/*/comments *","effect":"allow"},
+              {"action":"shell","resource":"gh api --method POST repos/${{ github.repository }}/issues -f title=*","effect":"allow"},
+              {"action":"shell","resource":"gh api --method POST repos/${{ github.repository }}/issues/*/comments -f body=*","effect":"allow"}],
              "plugins":["file://${{ github.workspace }}/.github/scripts/no-retry"]}
         run: node .github/scripts/audit.mjs analyze

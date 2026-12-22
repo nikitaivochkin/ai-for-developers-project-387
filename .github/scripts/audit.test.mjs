@@ -122,36 +122,53 @@ test('report preserves long source lines within the OpenCode read limit', t => {
 })
 
 const runUrl = 'https://github.com/owner/calendar/actions/runs/12345/attempts/1'
-const clean = { complete: true, findings: [], questions: [] }
+const journalUrl = 'https://github.com/owner/calendar/issues/77'
+const issuesApi = 'https://api.github.com/repos/owner/calendar/issues'
+const bot = { type: 'Bot', login: 'github-actions[bot]' }
+const marker = '<!-- docs-audit-journal -->'
+const clean = { complete: true, findings: [], questions: [], journal: { number: 77, action: 'created' } }
 
 function analyze(t, code, configure = () => {}) {
   const { cwd, env, write, step, report } = runner(t)
   assert.equal(step('collect').status, 0)
   const original = readFileSync(report, 'utf8')
   env.OPENCODE_API_KEY = 'fixture-key'
-  env.GH_TOKEN = 'unintended-token'
+  env.GH_TOKEN = 'fixture-token'
   env.GITHUB_STEP_SUMMARY = join(cwd, 'summary')
   env.NODE_OPTIONS = '--import=' + join(cwd, 'usage.mjs')
+  const github = {
+    [issuesApi + '/77']: { number: 77, user: bot, body: marker + '\n' + runUrl + '\nРасхождений нет.' },
+  }
   write('usage.mjs', `
-    globalThis.fetch = async () => Response.json({
-      usage: { weekly: { percent: 23, resetsAt: '2026-12-25T00:00:00Z' } },
-    })
+    import { readFileSync } from 'node:fs'
+    globalThis.fetch = async (url, options) => {
+      if (url === 'https://opencode.ai/inference/go/v1/usage') return Response.json({
+        usage: { weekly: { percent: 23, resetsAt: '2026-12-25T00:00:00Z' } },
+      })
+      const response = JSON.parse(readFileSync('github.json', 'utf8'))[url]
+      if (!response || options.headers.Authorization !== 'Bearer fixture-token' ||
+          (options.method ?? 'GET') !== 'GET') return new Response('PRIVATE_CONTENT', { status: 403 })
+      return Response.json(response)
+    }
   `)
   write('summary', '')
   fakeCLI(cwd, code)
-  configure({ env, write })
+  configure({ env, write, github })
+  write('github.json', JSON.stringify(github))
   const result = step('analyze')
   assert.equal(readFileSync(report, 'utf8'), original)
   const summary = readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8')
-  assert.doesNotMatch(summary + result.log, /fixture-key|unintended-token|PRIVATE_CONTENT|docs-audit.*\.json/)
+  assert.doesNotMatch(summary + result.log, /fixture-key|fixture-token|PRIVATE_CONTENT|docs-audit.*\.json/)
   return { ...result, cwd, original, summary }
 }
 
-test('a missing key stops the audit before starting OpenCode', t => {
-  const result = analyze(t, `answer('${JSON.stringify(clean)}')`, ({ env }) => delete env.OPENCODE_API_KEY)
-  assert.equal(result.status, 1)
-  assert.equal(existsSync(join(result.cwd, 'calls')), false)
-})
+for (const key of ['OPENCODE_API_KEY', 'GH_TOKEN']) {
+  test('missing ' + key + ' stops the audit before starting OpenCode', t => {
+    const result = analyze(t, `answer('${JSON.stringify(clean)}')`, ({ env }) => delete env[key])
+    assert.equal(result.status, 1)
+    assert.equal(existsSync(join(result.cwd, 'calls')), false)
+  })
+}
 
 test('audit stops the CLI at the automatic twenty-minute limit', t => {
   const result = analyze(t, 'setTimeout(() => process.exit(1), 3000)', ({ write }) => {
@@ -170,7 +187,7 @@ test('analyze grants read access to the report and reports a clean audit with us
   const { cwd, original, summary, status, log } = analyze(t, `
     const prompt = process.argv.at(-1)
     const file = prompt.match(/[.\\w-]*docs-audit[.\\w-]*\\.json/)?.[0]
-    if (process.env.GH_TOKEN || !process.env.OPENCODE_API_KEY) process.exit(1)
+    if (process.env.GH_TOKEN !== 'fixture-token' || !process.env.OPENCODE_API_KEY) process.exit(1)
     fs.writeFileSync('observed', fs.readFileSync(file))
     answer('${JSON.stringify(clean)}')
   `)
@@ -187,11 +204,35 @@ test('analyze grants read access to the report and reports a clean audit with us
     assert.match(prompt, rule)
   }
   assert.ok(prompt.includes(runUrl))
-  assert.doesNotMatch(prompt, /Посторонний|Выберите слот|fixture-key|unintended-token/)
+  assert.doesNotMatch(prompt, /Посторонний|Выберите слот|fixture-key|fixture-token/)
   assert.match(summary, /расхождений нет/i)
   assert.match(summary, /23%/)
   assert.ok(summary.includes(runUrl))
+  assert.ok(summary.includes(journalUrl))
+  for (const rule of [/gh api --method GET repos\/owner\/calendar\/issues /, /--paginate/, /state=all/,
+    /gh api --method POST repos\/owner\/calendar\/issues /, /Журнал аудита документации/,
+    /github-actions\[bot\]/, /обсуждени/i, /маркер/i]) assert.match(prompt, rule)
+  assert.match(prompt, /gh repo view owner\/calendar --json nameWithOwner/)
+  assert.ok(prompt.includes(marker))
 })
+
+for (const [scenario, issue] of [
+  ['unreadable journal', null],
+  ['copied journal marker', { user: { type: 'User', login: 'owner' } }],
+  ['unmarked bot issue', { body: runUrl }],
+  ['pull request', { pull_request: {} }],
+  ['stale first result', { body: marker + '\n' + runUrl + '2' }],
+]) {
+  test(scenario + ' cannot substantiate a new journal entry', t => {
+    const result = analyze(t, `answer('${JSON.stringify(clean)}')`, ({ github }) => {
+      github[issuesApi + '/77'] = issue && { ...github[issuesApi + '/77'], ...issue }
+    })
+    assert.equal(result.status, 1)
+    assert.match(result.summary, /проверка не завершена/i)
+    assert.ok(result.summary.includes(runUrl))
+    assert.doesNotMatch(result.summary, /расхождений нет/i)
+  })
+}
 
 const finding = {
   problem: 'В инструкции пропущен выбор дня.',
@@ -199,9 +240,67 @@ const finding = {
   source: 'backend/tests/test_booking.py#L1',
 }
 
+const previous = {
+  user: bot, number: 77, body: marker + '\nhttps://github.com/owner/calendar/actions/runs/999/attempts/1\n' +
+    'Первым шагом нужно указать день.',
+}
+
+test('an unchanged journal links to the previous finding and reports only known discrepancies', t => {
+  const response = { ...clean, findings: [finding], journal: { number: 77, action: 'unchanged' } }
+  const { summary, status, log, cwd } = analyze(t, `answer('${JSON.stringify(response)}')`, ({ github }) => {
+    github[issuesApi + '/77'] = previous
+  })
+  assert.equal(status, 0, log)
+  assert.match(summary, /только известные/i)
+  for (const text of [runUrl, journalUrl, finding.problem]) assert.ok(summary.includes(text))
+  const prompt = JSON.parse(readFileSync(join(cwd, 'calls'), 'utf8')).args.at(-1)
+  assert.match(prompt, /gh api --method GET repos\/owner\/calendar\/issues\/N\/comments --paginate/)
+  for (const rule of [/поряд/i, /перефраз/i, /не (?:пиши|добавляй|комментируй)/i, /unchanged/]) {
+    assert.match(prompt, rule)
+  }
+})
+
+const updated = { ...clean, journal: { number: 77, action: 'updated', comment: 88 } }
+const comment = {
+  user: bot, id: 88, issue_url: issuesApi + '/77', body: marker + '\n' + runUrl + '\nВыбор дня исправлен.',
+}
+
+test('a resolved discrepancy links to the journal update even when the current audit is clean', t => {
+  const { status, summary, cwd, log } = analyze(t, `answer('${JSON.stringify(updated)}')`, ({ github }) => {
+    github[issuesApi + '/77'] = previous
+    github[issuesApi + '/comments/88'] = comment
+  })
+  assert.equal(status, 0, log)
+  assert.match(summary, /расхождений нет/i)
+  assert.ok(summary.includes(journalUrl + '#issuecomment-88'))
+  const prompt = JSON.parse(readFileSync(join(cwd, 'calls'), 'utf8')).args.at(-1)
+  assert.match(prompt, /gh api --method POST repos\/owner\/calendar\/issues\/N\/comments /)
+  for (const rule of [/исчез/i, /новые/i, /основани/i, /updated/]) assert.match(prompt, rule)
+})
+
+for (const [scenario, entry] of [
+  ['comment on another issue', { ...comment, issue_url: issuesApi + '/78' }],
+  ['copied comment marker', { ...comment, user: { type: 'User', login: 'alice' } }],
+  ['stale update', { ...comment, body: previous.body }],
+  ['failed publication', null],
+]) {
+  test(scenario + ' cannot confirm an update', t => {
+    const { status, summary } = analyze(t, `answer('${JSON.stringify(updated)}')`, ({ github }) => {
+      github[issuesApi + '/77'] = previous
+      github[issuesApi + '/comments/88'] = entry
+    })
+    assert.equal(status, 1)
+    assert.match(summary, /проверка не завершена/i)
+    assert.doesNotMatch(summary, /расхождений нет/i)
+    assert.ok(summary.includes(journalUrl))
+  })
+}
+
 test('Summary separates supported findings from disputed cases', t => {
   const answer = { ...clean, findings: [finding], questions: ['Какая граница верна? Источники расходятся.'] }
-  const { summary, status, log } = analyze(t, `answer('${JSON.stringify(answer)}')`)
+  const { summary, status, log } = analyze(t, `answer('${JSON.stringify(answer)}')`, ({ github }) => {
+    github[issuesApi + '/77'].body = [marker, runUrl, finding.problem, answer.questions[0]].join('\n')
+  })
   assert.equal(status, 0, log)
   for (const text of [finding.problem, finding.evidence, blob + finding.source, answer.questions[0]]) {
     assert.ok(summary.includes(text))
@@ -212,6 +311,12 @@ test('Summary separates supported findings from disputed cases', t => {
 
 for (const [name, answer] of [
   ['invalid JSON', 'PRIVATE_CONTENT'],
+  ['journal missing', { ...clean, journal: null }],
+  ['journal read error', { ...clean, journal: { number: 77, action: 'failed' } }],
+  ['agent reports a write error', { complete: false }],
+  ['missing comment id', { ...clean, journal: { number: 77, action: 'updated' } }],
+  ['untrusted journal link', { ...clean, journal: { number: 'https://example.org/', action: 'created' } }],
+  ['leaked GitHub token', { ...clean, questions: ['fixture-token'] }],
   ['unfinished analysis', { ...clean, complete: false }],
   ['missing sources', { ...clean, findings: [{ problem: 'Нужен день' }] }],
   ['wrong type', { ...clean, questions: '' }],
