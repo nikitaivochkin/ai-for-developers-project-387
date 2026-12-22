@@ -737,6 +737,11 @@ test('Release Please only prepares the PR and dispatches checks on its head bran
       name: 'Run Project checks on the release PR head',
       env: { ...token, RELEASE_BRANCH: '${{ needs.release.outputs.branch }}' },
       run: 'gh workflow run check.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_BRANCH"',
+    }, {
+      name: 'Run Browser evidence on the release PR head',
+      if: '${{ !cancelled() }}',
+      env: { ...token, RELEASE_BRANCH: '${{ needs.release.outputs.branch }}' },
+      run: 'gh workflow run browser-evidence.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_BRANCH"',
     }],
   })
 })

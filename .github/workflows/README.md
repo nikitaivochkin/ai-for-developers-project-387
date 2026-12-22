@@ -24,7 +24,9 @@ Actions to create and approve pull requests**. Права по умолчани�
 В релизном PR проверьте версию, `CHANGELOG.md` и результат **Project checks**
 для последнего коммита. Push с репозиторным `GITHUB_TOKEN` не запускает
 проверки автоматически. Когда Release Please создаёт или обновляет PR,
-workflow явно вызывает `check.yml` с `workflow_dispatch` для его ветки.
+workflow явно вызывает `check.yml` и `browser-evidence.yml` с `workflow_dispatch`
+для его ветки. [Откройте браузерный артефакт](../../docs/agents/browser-evidence.md)
+и сверьте SHA.
 В результате `mise run check` выполняется на SHA головы PR. Если проверку
 нужно повторить отдельно, выберите релизную ветку при ручном запуске
 **Project checks**.
