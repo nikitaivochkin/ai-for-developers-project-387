@@ -57,6 +57,7 @@ const failures = new Map([
   ['session', 'OpenCode сообщил об ошибке сессии.'],
   ['spawn', 'Не удалось запустить CLI OpenCode.'],
   ['exit', 'CLI OpenCode завершился с ошибкой или был прерван.'],
+  ['unsafe', 'Публикация небезопасного ответа или патча остановлена.'],
   ['invalid', 'CLI OpenCode не вернул корректный итоговый ответ.'],
 ])
 
@@ -199,7 +200,7 @@ async function main(mode, cwd) {
     if (!answer) throw new RunFailure('invalid')
     const patch = answer !== result && cwd ? stagedPatch(cwd, attachment) : null
     if ([env.OPENCODE_API_KEY, env.GH_TOKEN].some(value => value && (answer.includes(value) || patch?.includes(value)))) {
-      throw new Error('Unsafe answer')
+      throw new RunFailure('unsafe')
     }
     if (patch?.length) {
       writeFileSync(join(env.RUNNER_TEMP, 'changes.patch'), patch, { flag: 'wx', mode: 0o600 })

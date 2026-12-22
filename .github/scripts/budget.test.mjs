@@ -113,3 +113,24 @@ test('a malformed job cannot pass for a check-only re-run', async t => {
   history(t, [current, run(10)], id => [{ ...job(id), name: undefined, steps: [] }])
   await assert.rejects(budget(task, env))
 })
+
+test('conflicting admission records within a single attempt cannot free a slot', async t => {
+  const earlier = job(1)
+  earlier.steps.unshift({ name: 'OpenCode admission', conclusion: 'failure' })
+  history(t, [current, run(1)], () => [earlier])
+  await assert.rejects(budget(task, env))
+})
+
+for (const name of ['session / check', 'session / publish', 'unknown job']) {
+  test('an isolated ' + name + ' cannot explain a completed first attempt', async t => {
+    history(t, [current, run(1)], id => [{ ...job(id), name, steps: [] }])
+    await assert.rejects(budget(task, env))
+  })
+}
+
+test('a comment rejected before entering the queue spends nothing', async t => {
+  history(t, [current, run(1)], id => ['authorize', 'session'].map((name, index) => ({
+    ...job(id), id: index + 1, name, conclusion: 'skipped', steps: [],
+  })))
+  assert.equal(await budget(task, { ...env, OPENCODE_LIMIT_ONE_PR: '42' }), 'admitted')
+})

@@ -27,24 +27,32 @@ async function list(env, path, field) {
 
 // The step result survives cancellation or failure of the enclosing job.
 // A re-run of check or publish alone has no agent step in that attempt.
-async function admitted(env, run, attempt) {
+async function admitted(env, run, attempt, role) {
   const jobs = await list(env, `runs/${run.id}/attempts/${attempt}/jobs`, 'jobs')
   const pending = attempt === run.run_attempt && ['queued', 'in_progress', 'pending'].includes(run.status)
   requireHistory(jobs.size || pending)
-  let accepted = false
+  // Only a re-run can contain check/publish without the original agent job.
+  let sessionSkipped = false
+  let admission
   for (const job of jobs.values()) {
     requireHistory(job.run_id === run.id && job.run_attempt === attempt && Array.isArray(job.steps))
     requireHistory(typeof job.name === 'string' && job.name.length > 0)
-    const marker = job.steps.find(step => step.name === 'OpenCode admission')
-    if (!marker) {
+    if (role === 'manual') {
+      requireHistory(['authorize', 'session', 'session / agent', 'session / check', 'session / publish'].includes(job.name))
+      if (['session', 'session / agent'].includes(job.name) && job.conclusion === 'skipped') sessionSkipped = true
+    }
+    const markers = job.steps.filter(step => step.name === 'OpenCode admission')
+    if (!markers.length) {
       requireHistory(job.name !== 'session / agent' || job.conclusion === 'skipped' ||
         (pending && job.status === 'queued'))
       continue
     }
-    requireHistory(['success', 'failure', 'cancelled', 'skipped'].includes(marker.conclusion))
-    if (marker.conclusion === 'success') accepted = true
+    requireHistory(!admission && markers.length === 1)
+    admission = markers[0].conclusion
+    requireHistory(['success', 'failure', 'cancelled', 'skipped'].includes(admission))
   }
-  return accepted
+  if (role === 'manual' && attempt === 1 && !pending) requireHistory(admission || sessionSkipped)
+  return admission === 'success'
 }
 
 export async function budget({ number, role, eventKey }, env) {
@@ -61,7 +69,7 @@ export async function budget({ number, role, eventKey }, env) {
     requireHistory(Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0)
     const previous = run.run_attempt - (run === current ? 1 : 0)
     for (let attempt = 1; attempt <= previous; attempt++) {
-      if (!await admitted(env, run, attempt)) continue
+      if (!await admitted(env, run, attempt, role)) continue
       if (run !== current && run.display_title === current.display_title) return 'duplicate'
       used++
     }

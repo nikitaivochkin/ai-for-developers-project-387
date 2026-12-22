@@ -38,6 +38,20 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Report failure when the controller itself is unavailable
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' && github.triggering_actor == github.repository_owner }}
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          ROOT: ${{ github.event.comment.in_reply_to_id || github.event.comment.id }}
+        run: |
+          path="issues/$NUMBER/comments"
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request_review_comment" ]]; then
+            path="pulls/$NUMBER/comments/$ROOT/replies"
+          fi
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          gh api --silent "repos/$GITHUB_REPOSITORY/$path" -f "body=infra — Не удалось загрузить контроллер. [Запуск Actions]($url)"
       # The successful step is the durable admission record, even when the job is cancelled later.
       - name: OpenCode admission
         id: budget

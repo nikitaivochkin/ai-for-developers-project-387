@@ -167,7 +167,7 @@ test('an empty, incomplete or mismatched final step cannot publish an earlier pl
   }
 })
 
-function checkFailure({ cwd, env, step }, category, diagnosis) {
+function checkFailure({ cwd, env, step }, category, diagnosis, reason = 'agent_failed') {
   const result = step('run')
   assert.equal(result.status, 1)
   const output = readFileSync(env.GITHUB_OUTPUT, 'utf8')
@@ -179,7 +179,6 @@ function checkFailure({ cwd, env, step }, category, diagnosis) {
   env.RUN_FAILURE = output.trim().slice('failure='.length)
   const comment = reply(cwd, env, step).body.body
   assert.ok(comment.includes('https://github.com/octocat/calendar/actions/runs/456'))
-  const reason = category === 'spawn' ? 'infra' : category === 'timeout' || category === 'provider_timeout' ? 'timeout' : 'agent_failed'
   assert.ok(comment.startsWith(reason), comment)
   assert.match(comment, /actions\/runs\/456\/attempts\/3/)
   for (const text of [result.stdout + result.stderr, comment]) {
@@ -191,9 +190,9 @@ function checkFailure({ cwd, env, step }, category, diagnosis) {
   }
 }
 
-for (const [event, errorType, category, diagnosis] of [
+for (const [event, errorType, category, diagnosis, reason] of [
   ['error', 'provider.rate-limit', 'provider', /провайдер/i],
-  ['error', 'provider.timeout', 'provider_timeout', /провайдер/i],
+  ['error', 'provider.timeout', 'provider_timeout', /провайдер/i, 'timeout'],
   ['retry', 'provider.transport', 'provider', /провайдер/i],
   ['retry', undefined, 'retry', /повтор/i],
   ['error', 'unknown', 'session', /ошибк.*сесси/i],
@@ -210,13 +209,13 @@ for (const [event, errorType, category, diagnosis] of [
       console.log(JSON.stringify({ type: '${event}', attempt: 1, error }))
       setTimeout(() => fs.writeFileSync('retried', ''), 500)
     `)
-    checkFailure(run, category, diagnosis)
+    checkFailure(run, category, diagnosis, reason)
     assert.equal(existsSync(join(run.cwd, 'retried')), false)
   })
 }
 
-for (const [category, code, diagnosis] of [
-  ['spawn', null, /запустить.*CLI/i],
+for (const [category, code, diagnosis, reason] of [
+  ['spawn', null, /запустить.*CLI/i, 'infra'],
   ['exit', "answer('Partial'); process.exitCode = 2", /CLI.*аварийно|CLI.*с ошибкой/i],
   ['exit', "process.kill(process.pid, 'SIGTERM')", /CLI.*аварийно|CLI.*с ошибкой/i],
   ['invalid', "console.log('private malformed JSON')", /CLI.*ответ/i],
@@ -227,7 +226,7 @@ for (const [category, code, diagnosis] of [
   test(`CLI failure (${code ?? 'missing executable'}) cannot publish an answer or leak raw output`, t => {
     const run = runner(t)
     if (code) fakeCLI(run.cwd, code)
-    checkFailure(run, category, diagnosis)
+    checkFailure(run, category, diagnosis, reason)
   })
 }
 
@@ -243,7 +242,7 @@ test('a twenty-minute deadline stops a stalled CLI and warns before a manual ret
     }
   `)
   fakeCLI(run.cwd, "setTimeout(() => fs.writeFileSync('late-action', ''), 1500)")
-  checkFailure(run, 'timeout', /20 минут.*частичн.*проверьте.*перед повтор/i)
+  checkFailure(run, 'timeout', /20 минут.*частичн.*проверьте.*перед повтор/i, 'timeout')
   assert.equal(readFileSync(join(run.cwd, 'deadline'), 'utf8'), '1200000')
   assert.equal(existsSync(join(run.cwd, 'late-action')), false)
 })
@@ -526,5 +525,28 @@ test('Actions outage gives a safe infrastructure reply without a model call', t 
   const body = reply(cwd, env, step).body.body
   assert.match(body, /^infra/)
   assert.doesNotMatch(body, /private|fixture-key|actions-token/)
+  assert.equal(existsSync(join(cwd, 'calls')), false)
+})
+
+test('a slow discussion cannot consume the time reserved for CLI shutdown and diagnosis', t => {
+  const { cwd, env, step } = runner(t)
+  appendFileSync(join(cwd, 'history.mjs'), `
+    const timeout = AbortSignal.timeout
+    AbortSignal.timeout = delay => timeout(delay <= 30_000 ? 5 : delay)
+    globalThis.fetch = async (_, { signal }) => {
+      await new Promise((resolve, reject) => {
+        const wait = setTimeout(resolve, 100)
+        signal?.addEventListener('abort', () => {
+          clearTimeout(wait)
+          reject(new Error('private network error'))
+        })
+      })
+      return Response.json([])
+    }
+  `)
+  fakeCLI(cwd, "answer('should not start')")
+  assert.equal(step('run').status, 1)
+  env.AGENT_OUTCOME = 'failure'
+  assert.match(reply(cwd, env, step).body.body, /^infra/)
   assert.equal(existsSync(join(cwd, 'calls')), false)
 })

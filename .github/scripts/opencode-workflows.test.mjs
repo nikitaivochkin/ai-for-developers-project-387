@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import { test } from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
@@ -163,6 +164,22 @@ function admissionSteps(job) {
 function agentSteps(job) {
   const where = session + ' agent'
   const { control, node, action, run, script, before, done } = steps(where, job)
+  const fallback = run('checkout failure', [
+    'path="issues/$NUMBER/comments"',
+    'if [[ "$GITHUB_EVENT_NAME" == "pull_request_review_comment" ]]; then',
+    'path="pulls/$NUMBER/comments/$ROOT/replies"',
+    'fi',
+    'url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"',
+    'gh api --silent "repos/$GITHUB_REPOSITORY/$path" -f "body=infra — Не удалось загрузить контроллер. [Запуск Actions]($url)"',
+  ].join('\n'), {
+    if: "!cancelled() && steps.checkout.outcome == 'failure' && " + owner,
+    'timeout-minutes': 1,
+    env: {
+      ...token, NUMBER: '${{ github.event.issue.number || github.event.pull_request.number }}',
+      ROOT: '${{ github.event.comment.in_reply_to_id || github.event.comment.id }}',
+    },
+  })
+  before(control, fallback, 'checkout before fallback')
   const admit = script('admit', {
     name: 'OpenCode admission', id: 'budget', 'timeout-minutes': 3,
     env: { ...token, OPENCODE_LIMIT_ONE_PR: '${{ vars.OPENCODE_LIMIT_ONE_PR }}' },
@@ -358,6 +375,27 @@ function validate({ entry: caller, session: called, agent: settings, others }) {
 }
 
 test('OpenCode only publishes a checked candidate from an authorized session', () => validate(config))
+
+test('controller checkout failure reports infra to the original discussion without the CLI', () => {
+  const fallback = config.session.jobs.agent.steps.find(step => step.if?.includes("steps.checkout.outcome == 'failure'"))
+  assert.ok(fallback)
+  for (const [event, path] of [
+    ['issue_comment', 'issues/12/comments'],
+    ['pull_request_review_comment', 'pulls/12/comments/81/replies'],
+  ]) {
+    const args = execFileSync('bash', ['-ec', 'gh() { printf "%s\\n" "$@"; }\n' + fallback.run], {
+      encoding: 'utf8',
+      env: {
+        GH_TOKEN: 'private', GITHUB_EVENT_NAME: event, NUMBER: '12', ROOT: '81',
+        GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'octocat/calendar',
+        GITHUB_RUN_ID: '481', GITHUB_RUN_ATTEMPT: '2',
+      },
+    }).trim().split('\n')
+    assert.deepEqual(args.slice(0, 4), ['api', '--silent', 'repos/octocat/calendar/' + path, '-f'])
+    assert.match(args[4], /^body=infra .*actions\/runs\/481\/attempts\/2/)
+    assert.doesNotMatch(args.join(' '), /private/)
+  }
+})
 
 function rejects(rule, mutate) {
   test('OpenCode rejects changes to ' + rule, () => {

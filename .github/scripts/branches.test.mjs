@@ -373,18 +373,20 @@ for (const credential of ['OPENCODE_API_KEY', 'GH_TOKEN']) {
 
       const result = step('run', 'work')
       assert.equal(result.status, 1)
-      assert.equal(result.output, '')
+      assert.equal(result.output, 'failure=unsafe\n')
       assert.doesNotMatch(result.stdout + result.stderr, /fake-model-key|actions-token/)
       for (const file of ['changes.patch', 'opencode-answer', 'replies']) {
         assert.equal(existsSync(join(cwd, file)), false)
       }
 
       env.AGENT_OUTCOME = 'failure'
+      env.RUN_FAILURE = result.output.trim().split('=')[1]
       const reply = step('reply')
       assert.equal(reply.status, 0)
       assert.equal(reply.output, '')
       const comment = readFileSync(join(cwd, 'replies'), 'utf8')
       assert.match(comment, /actions\/runs\/481/)
+      assert.match(comment, /agent_failed/)
       assert.doesNotMatch(reply.stdout + reply.stderr + comment, /fake-model-key|actions-token/)
     })
   }
