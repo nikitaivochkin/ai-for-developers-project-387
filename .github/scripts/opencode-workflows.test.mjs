@@ -621,13 +621,14 @@ test('review serializes identical heads through publication and cancels outdated
     if: "github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || " +
       "(github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && " +
       "github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.pull_requests[0].number))",
+    concurrency: { group: 'review-auth-' + prNumber, queue: 'max', 'cancel-in-progress': false },
     outputs: { eligible: '${{ steps.auth.outputs.eligible }}' },
   })
   runner('review analyze', analyze, 32, {
     contents: 'read', 'pull-requests': 'read', issues: 'read', actions: 'read', checks: 'read', statuses: 'read',
   }, {
     needs: 'authorize', if: "needs.authorize.outputs.eligible == 'true'",
-    concurrency: { group: 'review-pr-' + prNumber, 'cancel-in-progress': true },
+    concurrency: { group: 'review-pr-' + prNumber, 'cancel-in-progress': '${{ github.run_attempt == 1 }}' },
     outputs: {
       result: '${{ steps.run.outputs.result }}', decision: '${{ steps.gate.outputs.decision }}',
       failure: '${{ steps.run.outputs.failure }}',

@@ -207,6 +207,9 @@ test('publication rechecks head, author and bot marker, then posts only one comm
   }
   data['issues/42/comments'].push(...Array(100).fill({ user: owner }), { user: bot, body })
   await step('publish')
+  delete run.env.REVIEW_RESULT
+  run.env.REVIEW_FAILURE = 'infra'
+  await step('publish')
   assert.equal(writes.length, 1)
 })
 
@@ -240,4 +243,29 @@ test('stops report the exact attempt without the model or raw errors', async t =
     assert.doesNotMatch(body, /actions-token/)
   }
   assert.match(writes[0][1], /нужен человек/)
+})
+
+test('an emoji on the 300th code point cannot exhaust the reviewer during preparation', async t => {
+  const run = setup(t)
+  materials(run.data)
+  const body = 'z'.repeat(299) + '📅' + 'Следующая строка'
+  run.data['issues/42/comments'].push({ user: owner, body })
+  const input = await prepare(run)
+  assert.equal(input.comments.at(-1).body.join(''), body)
+})
+
+test('a queued old attempt cannot spend or publish after a push during the final comment scan', async t => {
+  const { data, env, step, writes } = setup(t)
+  const newer = { ...pull, head: { ...pull.head, sha: 'b'.repeat(40) } }
+  env.GITHUB_RUN_ATTEMPT = '2'
+  data['pulls/42'] = newer
+  assert.deepEqual(await step('gate'), {})
+  data['pulls/42'] = pull
+  Object.defineProperty(data, 'issues/42/comments', { get() {
+    data['pulls/42'] = newer
+    return []
+  } })
+  env.REVIEW_RESULT = Buffer.from(JSON.stringify({ number: 42, sha, report: answer, gaps: [] })).toString('base64')
+  await step('publish')
+  assert.deepEqual(writes, [])
 })

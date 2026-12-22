@@ -72,5 +72,6 @@ export function comment(env) {
   const marker = `<!-- opencode-review ${sha} ${kind} -->`
   const body = `${marker}\n**Независимое ревью OpenCode (ИИ)** · \`${sha}\` · [Запуск Actions](${log})\n\n${content}`
   if (body.length > 65000 || env.GH_TOKEN && body.includes(env.GH_TOKEN)) throw new Error('Invalid comment')
-  return { marker, body }
+  // A failed re-delivery must not contradict a review that already succeeded.
+  return { markers: [marker, `<!-- opencode-review ${sha} review -->`], body }
 }

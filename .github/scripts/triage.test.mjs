@@ -334,7 +334,7 @@ test('publisher reports a refused comment without printing the response or chang
 
 test('a long issue and its discussion remain visible through the OpenCode read tool', t => {
   const run = runner(t)
-  run.live({ ...issue, body: 'x'.repeat(2000) + 'конец описания' }, [{ body: 'конец обсуждения' }])
+  run.live({ ...issue, body: '📅' + 'x'.repeat(2000) + 'конец описания' }, [{ body: 'конец обсуждения' }])
   const result = analyze(run, `
     // OpenCode 2.5.1 read shortens individual lines after 2,000 characters.
     const text = fs.readFileSync('triage-input.json', 'utf8')

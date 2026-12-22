@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { budget } from './budget.mjs'
-import { RunFailure } from './opencode.mjs'
+import { readableText, RunFailure } from './opencode.mjs'
 import { collect } from './review-context.mjs'
 import { analyze, comment } from './review-report.mjs'
 
@@ -60,17 +60,15 @@ export async function review(mode, env) {
     if (!eligible(await api.request('pulls/' + pr.number), env)) return
     const cwd = join(env.RUNNER_TEMP, 'review')
     mkdirSync(cwd)
-    // Keep JSON lines below OpenCode's read limit even after escaping.
-    const readable = (_, value) => typeof value === 'string' && value.length > 300 ? value.match(/.{1,300}/gsu) : value
-    writeFileSync(join(cwd, 'input.json'), JSON.stringify(input, readable, 2), { flag: 'wx', mode: 0o600 })
+    writeFileSync(join(cwd, 'input.json'), JSON.stringify(input, readableText, 2), { flag: 'wx', mode: 0o600 })
     return output('ready', 'true')
   }
   if (mode === 'publish') {
-    const { marker, body } = comment(env)
+    const { markers, body } = comment(env)
     const path = 'issues/' + pr.number + '/comments'
     const comments = await api.list(path)
     if (comments.some(c => c.user?.type === 'Bot' && c.user.login === 'github-actions[bot]' &&
-        c.body?.startsWith(marker))) return
+        markers.some(marker => c.body?.startsWith(marker)))) return
     if (!eligible(await api.request('pulls/' + pr.number), env)) return
     return api.request(path, { body })
   }
