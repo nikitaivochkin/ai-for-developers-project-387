@@ -19,7 +19,7 @@
 ## Перед слиянием
 
 1. Получите текущий SHA командой `gh pr view <номер> --json headRefOid --jq .headRefOid`.
-   Найдите запуск через `gh run list --workflow browser-evidence.yml --commit <SHA>`.
+   Найдите запуск через `gh run list --workflow browser-evidence.yml --event pull_request --commit <SHA>`.
    Откройте **Actions → Browser evidence** и проверьте успех задания `chromium`.
 2. В **Artifacts** скачайте `browser-<полный SHA>-<номер попытки>`. Сверьте
    содержимое `sha.txt` с текущим SHA PR. В `results.xml` есть имена сценариев,
@@ -36,19 +36,11 @@
 
 ## Если запуска нет
 
-Проверьте конфликт слияния, ожидание подтверждения в Actions и SHA события.
-Для релизного PR, который создаёт или обновляет
-[Release Please](../../.github/workflows/release-please.yml) с `GITHUB_TOKEN`,
-проверьте задание `check-release-pr`. При пустом выходе `branch` задание
-пропускается. Иначе оно отдельно вызывает **Project checks** и **Browser evidence**
-на ветке `release-please--branches--master`. Успех вызова подтверждает лишь
-отправку запроса. Найдите оба запуска на текущем SHA.
+Проверьте конфликт слияния, SHA события и ожидание подтверждения в блоке
+слияния PR. Для PR от Release Please с `GITHUB_TOKEN` может потребоваться
+**Approve workflows to run**. [Проверьте учёт обоих заданий в GitHub](verification.md#обязательные-проверки-pr).
+Авторевью релизного PR отключено.
 
-Если вызов не прошёл, проверьте журнал шага, права `actions: write` и наличие
-workflow в основной и релизной ветках. После устранения причины выберите
-**Browser evidence → Run workflow → release-please--branches--master**.
-Сверьте результат с текущим SHA PR. Авторевью релизного PR отключено.
-
-После слияния изменений инфраструктуры подтвердите запуск на обычном PR
-до и после push и на релизном PR. Только затем добавьте `chromium` от
-GitHub Actions к [обязательным проверкам](opencode.md#защита-основной-ветки).
+Для отдельной диагностики выберите **Browser evidence → Run workflow**
+и нужную ветку. Артефакт ручного запуска помогает найти причину сбоя,
+но GitHub не засчитает такой запуск в обязательных проверках PR.

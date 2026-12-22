@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import { test } from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
@@ -716,43 +716,67 @@ test('only the admitted review CLI gets a model key, only publish posts the vali
   done()
 })
 
-test('Release Please only prepares the PR and dispatches checks on its head branch', () => {
+test('Release Please only prepares the PR without dispatching duplicate checks', () => {
   const { jobs, ...settings } = workflow('release-please.yml')
   fields('Release Please', settings, {
     on: { push: { branches: ['master'] }, workflow_dispatch: null },
     permissions: {}, concurrency: { group: 'release-please-master', 'cancel-in-progress': false },
   })
-  assert.deepEqual(Object.keys(jobs).sort(), ['check-release-pr', 'release'])
+  assert.deepEqual(Object.keys(jobs), ['release'])
   fields('release', jobs.release, {
     if: "github.ref == 'refs/heads/master'", 'runs-on': 'ubuntu-latest',
     permissions: { contents: 'write', 'pull-requests': 'write', issues: 'write' },
-    outputs: { branch: '${{ steps.release.outputs.pr && fromJSON(steps.release.outputs.pr).headBranchName }}' },
     steps: [{
-      id: 'release', uses: 'googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7',
+      uses: 'googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7',
       with: { 'target-branch': 'master', 'skip-github-release': true },
-    }],
-  })
-  fields('check-release-pr', jobs['check-release-pr'], {
-    needs: 'release', if: "needs.release.outputs.branch != ''", 'runs-on': 'ubuntu-latest',
-    permissions: { actions: 'write' },
-    steps: [{
-      name: 'Run Project checks on the release PR head',
-      env: { ...token, RELEASE_BRANCH: '${{ needs.release.outputs.branch }}' },
-      run: 'gh workflow run check.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_BRANCH"',
-    }, {
-      name: 'Run Browser evidence on the release PR head',
-      if: '${{ !cancelled() }}',
-      env: { ...token, RELEASE_BRANCH: '${{ needs.release.outputs.branch }}' },
-      run: 'gh workflow run browser-evidence.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_BRANCH"',
     }],
   })
 })
 
-test('Project checks publishes only after checking the same master push', () => {
-  const { on, jobs: { check, publish, prepare } } = workflow('check.yml')
-  assert.deepEqual(on, { push: null, workflow_dispatch: null })
-  assert.equal(check.steps[0].with.ref, undefined)
-  assert.ok(check.steps.some(step => step.run === 'mise run check'))
+test('Project checks runs on ordinary and release PRs, master pushes and manual diagnostics', () => {
+  const { on, permissions, jobs: { check } } = workflow('check.yml')
+  assert.deepEqual(on, {
+    pull_request: { types: ['opened', 'synchronize', 'reopened'] },
+    push: { branches: ['master'] },
+    workflow_dispatch: null,
+  })
+  assert.deepEqual(permissions, { contents: 'read' })
+  assert.equal(check.permissions, undefined)
+  assert.equal(check.if, undefined)
+  assert.equal(check.name, undefined)
+})
+
+test('check verifies the PR head or the push/dispatch SHA before running project code', () => {
+  const { check } = workflow('check.yml').jobs
+  const [checkout, verify] = check.steps
+  assert.equal(check.env?.EXPECTED_SHA,
+    "${{ github.event_name != 'pull_request' && github.sha || github.event.pull_request.head.sha }}")
+  assert.match(checkout.uses, /^actions\/checkout@[a-f0-9]{40}$/)
+  assert.deepEqual(checkout.with, { ref: '${{ env.EXPECTED_SHA }}', 'persist-credentials': false })
+  assert.equal(verify.if, undefined)
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+  for (const expected of [head, head.slice(0, 7), '0'.repeat(40), '']) {
+    const result = spawnSync('bash', ['-e', '-c', verify.run], {
+      env: { ...process.env, EXPECTED_SHA: expected }, encoding: 'utf8',
+    })
+    assert.equal(result.status, expected === head ? 0 : 1, result.stderr)
+  }
+})
+
+test('a failed check or browser repeat prevents publication even on master', () => {
+  const { check, publish, prepare } = workflow('check.yml').jobs
+  assert.equal(check['continue-on-error'], undefined)
+  for (const step of check.steps) assert.equal(step['continue-on-error'], undefined)
+  const [full, repeat] = check.steps.slice(-2)
+  assert.equal(full.if, undefined)
+  assert.equal(full.run, 'mise run check')
+  assert.equal(repeat.if, undefined)
+  assert.match(repeat.run, /mise daemons start frontend[\s\S]*mise run test-browser\s*$/)
+  for (const step of [full, repeat]) {
+    const failTests = 'mise() { if [[ $1 == run ]]; then return 42; fi; }'
+    const result = spawnSync('bash', ['-e', '-c', failTests + '\n' + step.run], { encoding: 'utf8' })
+    assert.equal(result.status, 42, result.stderr)
+  }
   assert.equal(publish.needs, 'check')
   assert.deepEqual(condition(publish.if), condition(
     "needs.check.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/master' && " +

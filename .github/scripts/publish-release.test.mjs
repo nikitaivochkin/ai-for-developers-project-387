@@ -100,8 +100,9 @@ test('success on B cannot publish a pending release merged at A', t => {
   assert.equal(result.output, '')
 })
 
-test('manual, branch and tag runs skip publication before contacting GitHub', t => {
+test('PR, manual, branch and tag runs skip publication before contacting GitHub', t => {
   for (const env of [
+    { GITHUB_EVENT_NAME: 'pull_request' },
     { GITHUB_EVENT_NAME: 'workflow_dispatch' },
     { GITHUB_REF: 'refs/heads/release-please--branches--master' },
     { GITHUB_REF: 'refs/tags/master' },

@@ -19,30 +19,8 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-    outputs:
-      branch: ${{ steps.release.outputs.pr && fromJSON(steps.release.outputs.pr).headBranchName }}
     steps:
-      - id: release
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
           target-branch: master
           skip-github-release: true
-
-  check-release-pr:
-    needs: release
-    if: needs.release.outputs.branch != ''
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - name: Run Project checks on the release PR head
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_BRANCH: ${{ needs.release.outputs.branch }}
-        run: gh workflow run check.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_BRANCH"
-      - name: Run Browser evidence on the release PR head
-        if: ${{ !cancelled() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_BRANCH: ${{ needs.release.outputs.branch }}
-        run: gh workflow run browser-evidence.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_BRANCH"

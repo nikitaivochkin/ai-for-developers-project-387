@@ -1,7 +1,10 @@
 name: Project checks
 
 on:
+  pull_request:
+    types: [opened, synchronize, reopened]
   push:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -10,10 +13,18 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      EXPECTED_SHA: ${{ github.event_name != 'pull_request' && github.sha || github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.EXPECTED_SHA }}
           persist-credentials: false
+      - name: Verify the checked out commit
+        run: |
+          actual=$(git rev-parse HEAD)
+          echo "Expected $EXPECTED_SHA, checked out $actual"
+          test "$actual" = "$EXPECTED_SHA"
 
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:

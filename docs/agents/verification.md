@@ -22,18 +22,50 @@ CI проверяет изменения независимо. Найдите з
 
 ```bash
 gh run list --commit <SHA>
-gh run view <ID> --json headSha,status,conclusion,jobs,url
+gh run view <ID> --json event,headSha,status,conclusion,jobs,url
 gh run view <ID> --log
 ```
 
 Сначала сравните `headSha` с нужным SHA. Результат другого коммита не засчитывайте. Проверьте завершение заданий и шагов, предупреждения, число прошедших тестов и причины пропусков.
 
 - [Project checks](../../.github/workflows/check.yml) — в задании `check` найдите результаты pytest, Vitest и Chromium внутри `mise run check`. Отдельно проверьте повтор браузерного набора при работающем сервере разработки фронтенда. Этот повтор проверяет другое условие.
-- В том же запуске проверьте задание `publish`. При ручном запуске, push тега или другой ветки, а также при неуспешном `check` ожидается пропуск. После успешного `check` на push в `master` найдите в журнале SHA и причину пропуска обычного коммита либо версию и результат публикации. Сбой `publish` оставляет `check` зелёным, но весь запуск завершается ошибкой.
+- В том же запуске проверьте задание `publish`. На `pull_request`, при ручном запуске и при неуспешном `check` ожидается пропуск. Push тегов и веток кроме `master` не запускает Project checks. После успешного `check` на push в `master` найдите в журнале SHA и причину пропуска обычного коммита либо версию и результат публикации. Сбой `publish` оставляет `check` зелёным, но весь запуск завершается ошибкой.
 - При [контрольном выпуске](../../.github/workflows/README.md#релизы-календаря) сравните время окончания `check` с созданием тега и публикацией релиза. Сопоставьте SHA запуска, слияния PR и тега, проверьте заметки и метки PR. Сохраните ссылки на запуск и релиз.
 - Если к моменту снятия `autorelease: pending` ветка `master` продвинулась, проверьте задание `prepare` и отдельный запуск **Release Please** на `master`. Сверьте накопившиеся изменения с новым разделом `CHANGELOG.md` в следующем PR. Без изменений для выпуска отсутствие PR допустимо. При ошибке вызова сверьте выпуск и метки, затем запустите **Release Please** вручную на `master`. При прежнем SHA или повторной сверке `autorelease: tagged` ожидается пропуск `prepare`.
 - [hexlet-check](../../.github/workflows/hexlet-check.yml) — прочитайте шаг **Hexlet project check**. Предупреждение `Tests will run during review step` означает, что учебные тесты отложены до ревью. Их прохождение не подтверждено.
-- [Release Please](../../.github/workflows/release-please.yml) — по журналу `release` выясните, создал или обновил ли процесс релизный PR. Если ветка PR не передана, пропуск `check-release-pr` ожидаем. Иначе задание запускает **Project checks** и [Browser evidence](browser-evidence.md) на релизной ветке. Сверьте оба запуска и откройте браузерный артефакт. Возьмите SHA последнего коммита из релизного PR, найдите запуск через `gh run list --workflow check.yml --commit <SHA>` и проверьте его результат по тем же правилам.
+- [Release Please](../../.github/workflows/release-please.yml) — по журналу `release` выясните, создал или обновил ли процесс релизный PR. После обновления PR проверьте его новый SHA по инструкции ниже.
+
+## Обязательные проверки PR
+
+После слияния исправления CI дождитесь обновления релизного PR в **Release Please**.
+Убедитесь, что в ветку попал новый `check.yml`. Для PR от `GITHUB_TOKEN`
+проверьте изменения и при запросе GitHub нажмите **Approve workflows to run**
+в блоке слияния. Нужно право записи. Повторяйте сверку при каждом обновлении.
+
+Для обычного и релизного PR выполните команды с актуальным номером.
+
+```bash
+pr=47
+sha=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
+gh run list --commit "$sha" --json databaseId,name,event,headSha,conclusion
+gh pr checks "$pr" --required --json name,workflow,event,state,link
+gh pr view "$pr" --json headRefOid,mergeable,mergeStateStatus
+```
+
+1. В списке `--required` найдите **обе** строки от GitHub Actions —
+   `Project checks / check` и `Browser evidence / chromium`. Для каждой нужны
+   событие `pull_request` и состояние `SUCCESS`. Команда может завершиться
+   успешно с одной строкой. Даже зелёный [workflow_dispatch на том же SHA](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#checks-from-some-workflow-jobs-are-not-evaluated)
+   не удовлетворяет правилам защиты.
+2. По ссылкам откройте оба запуска. Сверьте `headSha` и фактический SHA
+   из **Verify the checked out commit** с `$sha`. Проверьте пропуск `publish`
+   и `prepare`, скачайте [артефакт Chromium](browser-evidence.md). Убедитесь,
+   что Release Please не продублировал проверки ручными запусками.
+3. Повторно сверьте `headRefOid` с `$sha`. Если SHA изменился, начните заново.
+   При отсутствии других блокеров ожидайте `MERGEABLE` и `CLEAN`. При
+   `BLOCKED` откройте блок слияния и проверьте недостающие статусы и правила
+   [Protect master](opencode.md#защита-основной-ветки). При `BEHIND` требуется
+   обновить ветку относительно `master`. Решение о слиянии принимает человек.
 
 ## Что сообщить
 
