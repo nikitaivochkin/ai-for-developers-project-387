@@ -42,6 +42,16 @@ export function githubTime(value) {
     Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value.slice(0, -1) + '.000Z'
 }
 
+function validateSpecification(request, specification, prefix) {
+  const commands = request.split(/(?:^|\s)(?:\$mattpocock-skills:)?implement-spec(?=\s|$)/i)
+  if (commands.length !== 2) throw new ApprovalError()
+  const [target, next, following] = commands[1].trim().replace(/^к\s+/i, '').split(/\s+/, 3)
+  const reference = target.replace(/[.,;:!?]$/, '')
+  if (reference !== '#' + specification && reference !== prefix + specification) throw new ApprovalError()
+  const alternative = /^(?:или|либо|or)$/i.test(next) ? following : next
+  if (/^(?:#|https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/)\d+[.,;:!?]?$/i.test(alternative)) throw new ApprovalError()
+}
+
 export function validateApproval(task, info) {
   const { approval, specification } = info
   const prefix = 'https://github.com/' + process.env.GITHUB_REPOSITORY + '/issues/'
@@ -50,6 +60,7 @@ export function validateApproval(task, info) {
   const source = sourceIssue(task, process.env.BRANCH, info)
   if (!match || (match[1] !== String(source) && match[1] !== String(specification))) throw new ApprovalError()
   if (task.pr) return
+  validateSpecification(task.request, specification, prefix)
   const links = task.request.split(/\s+/).filter(word => word.includes('#issuecomment-'))
   if (links.length !== 1 || links[0].replace(/[.,;:!?]$/, '') !== approval) throw new ApprovalError()
 }

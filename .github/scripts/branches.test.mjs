@@ -558,28 +558,52 @@ test('an ordinary issue command without a specification still publishes without 
   assert.match(readFileSync(join(cwd, 'gh-call'), 'utf8'), /issues\/12#issuecomment-83/)
 })
 
-function issueWithApproval(t, link) {
+function issueWithApproval(t, link, command = 'implement-spec #13') {
   const fixture = checkout(t, issue)
   writeFileSync(fixture.env.GITHUB_EVENT_PATH, JSON.stringify({
-    ...issue, comment: { ...comment, body: '/oc implement-spec #13 ' + link },
+    ...issue, comment: { ...comment, body: '/oc ' + command + ' ' + link },
   }))
   fixture.github({ approval: { html_url: link } }, fixture.env.BASE_SHA)
   return fixture
 }
 
-test('an exact owner link from unrelated issue #999 cannot authorize publication for #12 and #13', t => {
-  const link = 'https://github.com/octocat/calendar/issues/999#issuecomment-100'
-  const fixture = issueWithApproval(t, link)
-  const { env, git, step } = fixture
-  const result = preparePatch(fixture, { ...publication, approval: link })
-  if (result.status === 0) step('push', 'send')
-  assert.equal(git('-C', 'origin', 'branch', '--list', env.BRANCH), '')
-  approvalReply(fixture, result)
+for (const [scenario, specification] of [
+  ['an exact owner link from unrelated issue #999 cannot authorize publication for #12 and #13', 13],
+  ['the agent cannot make an unrelated approval valid by replacing the requested specification', 999],
+]) {
+  test(scenario, t => {
+    const link = 'https://github.com/octocat/calendar/issues/999#issuecomment-100'
+    const fixture = issueWithApproval(t, link)
+    const { env, git, step } = fixture
+    const result = preparePatch(fixture, { ...publication, approval: link, specification })
+    if (result.status === 0) step('push', 'send')
+    assert.equal(git('-C', 'origin', 'branch', '--list', env.BRANCH), '')
+    approvalReply(fixture, result)
+  })
+}
+
+test('missing or ambiguous specification requests need clarification, even with a valid approval', t => {
+  for (const command of [
+    'implement-spec #13 или #999', 'implement-spec #13, #999', 'implement-spec #13 и implement-spec #999',
+    'implement-spec', 'implement-spec к', 'implement-spec https://github.com/other/calendar/issues/13',
+  ]) {
+    const link = 'https://github.com/octocat/calendar/issues/13#issuecomment-100'
+    const fixture = issueWithApproval(t, link, command)
+    const result = preparePatch(fixture, { ...publication, approval: link })
+    assert.equal(result.status, 1, command)
+    approvalReply(fixture, result)
+    assert.match(JSON.parse(readFileSync(join(fixture.cwd, 'replies'))).body, /implement-spec #N/)
+  }
 })
 
 test('approval on either the source issue #12 or specification #13 allows publication', t => {
-  for (const link of [approval, 'https://github.com/octocat/calendar/issues/13#issuecomment-100']) {
-    const fixture = issueWithApproval(t, link)
+  for (const [command, link] of [
+    ['$mattpocock-skills:implement-spec #13, тикеты #14 и #15', approval],
+    ['Примени implement-spec к #13 по согласованию', approval],
+    ['implement-spec #13', 'https://github.com/octocat/calendar/issues/13#issuecomment-100'],
+    ['implement-spec https://github.com/octocat/calendar/issues/13', approval],
+  ]) {
+    const fixture = issueWithApproval(t, link, command)
     const { env, git, step } = fixture
     checkedPatch(fixture, { ...publication, approval: link })
     assert.equal(step('push', 'send').status, 0, link)
