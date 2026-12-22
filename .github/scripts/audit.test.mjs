@@ -126,6 +126,13 @@ const journalUrl = 'https://github.com/owner/calendar/issues/77'
 const issuesApi = 'https://api.github.com/repos/owner/calendar/issues'
 const bot = { type: 'Bot', login: 'github-actions[bot]' }
 const marker = '<!-- docs-audit-journal -->'
+const page = issuesApi + '?state=all&per_page=100&page='
+const comments = issuesApi + '/77/comments?per_page=100&page='
+
+function journalBody(keys, ...lines) {
+  return [marker, '<!-- docs-audit-keys: ' + JSON.stringify(keys) + ' -->', ...lines].join('\n')
+}
+
 const clean = { complete: true, searchComplete: true, findings: [], questions: [], journal: { number: 77, action: 'created' } }
 
 function reply(value) {
@@ -143,7 +150,8 @@ function analyze(t, code, configure = () => {}) {
   env.NODE_OPTIONS = '--import=' + join(cwd, 'usage.mjs')
   const github = {
     [page + 1]: [],
-    [issuesApi + '/77']: { number: 77, user: bot, body: marker + '\n' + runUrl + '\nРасхождений нет.' },
+    [comments + 1]: [],
+    journal: { number: 77, user: bot, body: journalBody([], runUrl, 'Расхождений нет.') },
   }
   write('usage.mjs', `
     import { readFileSync } from 'node:fs'
@@ -160,6 +168,11 @@ function analyze(t, code, configure = () => {}) {
   write('summary', '')
   fakeCLI(cwd, code)
   configure({ env, write, github })
+  let lastPage = 1
+  while (github[page + lastPage]?.length === 100) lastPage++
+  if (github.journal && github[page + lastPage]) {
+    github[page + lastPage] = [...github[page + lastPage], github.journal]
+  }
   write('github.json', JSON.stringify(github))
   const result = step('analyze')
   assert.equal(readFileSync(report, 'utf8'), original)
@@ -227,11 +240,12 @@ for (const [scenario, issue] of [
   ['copied journal marker', { user: { type: 'User', login: 'owner' } }],
   ['unmarked bot issue', { body: runUrl }],
   ['pull request', { pull_request: {} }],
-  ['stale first result', { body: marker + '\n' + runUrl + '2' }],
+  ['empty journal result', { body: journalBody([], runUrl) }],
+  ['stale first result', { body: journalBody([], runUrl + '2') }],
 ]) {
   test(scenario + ' cannot substantiate a new journal entry', t => {
     const result = analyze(t, reply(clean), ({ github }) => {
-      github[issuesApi + '/77'] = issue && { ...github[issuesApi + '/77'], ...issue }
+      github.journal = issue && { ...github.journal, ...issue }
     })
     assert.equal(result.status, 1)
     assert.match(result.summary, /проверка не завершена/i)
@@ -240,6 +254,14 @@ for (const [scenario, issue] of [
   })
 }
 
+test('a second journal by the Actions bot makes the result ambiguous', t => {
+  const { status, summary } = analyze(t, reply(clean), ({ github }) => {
+    github[page + 1] = [{ ...previous, number: 42 }]
+  })
+  assert.equal(status, 1)
+  assert.match(summary, /проверка не завершена/i)
+})
+
 const finding = {
   problem: 'В инструкции пропущен выбор дня.',
   evidence: 'Перед выбором слота требуется выбрать день.',
@@ -247,7 +269,6 @@ const finding = {
 }
 
 const known = { ...finding, key: 'booking.select-day', action: 'known', number: 81 }
-const page = issuesApi + '?state=all&per_page=100&page='
 const issueUrl = 'https://github.com/owner/calendar/issues/81'
 const created = { ...finding, key: 'booking.select-day', action: 'created', number: 81 }
 const publication = {
@@ -264,14 +285,31 @@ const previousRun = runUrl.replace('12345', '999')
 const olderPublication = { ...publication, body: publication.body.replace(runUrl, previousRun) }
 
 const previous = {
-  user: bot, number: 77, body: marker + '\nhttps://github.com/owner/calendar/actions/runs/999/attempts/1\n' +
-    'Первым шагом нужно указать день.',
+  user: bot, number: 77, body: journalBody(['f:booking.select-day'], previousRun, 'Первым шагом нужно указать день.'),
+}
+
+for (const [action, task] of [
+  ['created', created], ['updated', known], ['unchanged', created], ['unchanged', known],
+]) {
+  test(action + ' journal missing a ' + task.action + ' finding makes publication incomplete', t => {
+    const journal = { number: 77, action, comment: action === 'updated' ? 88 : undefined }
+    const response = { ...clean, findings: [task], journal }
+    const { status, summary } = analyze(t, reply(response), ({ github }) => {
+      github[page + 1] = [task === created ? publication : olderPublication]
+      if (action === 'updated') github[issuesApi + '/comments/88'] = comment
+      if (action === 'unchanged') github.journal.body = journalBody([], previousRun, 'Расхождений нет.')
+    })
+    assert.equal(status, 1)
+    assert.match(summary, /проверка не завершена/i)
+    assert.ok(summary.includes(issueUrl))
+    assert.ok(summary.includes(journalUrl))
+  })
 }
 
 test('an unchanged journal links to the previous finding and reports only known discrepancies', t => {
   const response = { ...clean, findings: [known], journal: { number: 77, action: 'unchanged' } }
   const { summary, status, log, cwd } = analyze(t, reply(response), ({ github }) => {
-    github[issuesApi + '/77'] = previous
+    github.journal = previous
     github[page + 1] = [olderPublication]
   })
   assert.equal(status, 0, log)
@@ -286,12 +324,30 @@ test('an unchanged journal links to the previous finding and reports only known 
 
 const updated = { ...clean, journal: { number: 77, action: 'updated', comment: 88 } }
 const comment = {
-  user: bot, id: 88, issue_url: issuesApi + '/77', body: marker + '\n' + runUrl + '\nВыбор дня исправлен.',
+  user: bot, id: 88, issue_url: issuesApi + '/77', body: journalBody([], runUrl, 'Выбор дня исправлен.'),
+}
+
+for (const resolved of [true, false]) {
+  test('unchanged must match the last marked bot comment across pages, resolved=' + resolved, t => {
+    const response = { ...clean, findings: resolved ? [] : [known], journal: { number: 77, action: 'unchanged' } }
+    const { status, summary } = analyze(t, reply(response), ({ github }) => {
+      github[page + 1] = [olderPublication]
+      github.journal = previous
+      github[comments + 1] = Array.from({ length: 100 }, (_, i) => ({ ...comment, id: i + 1, body: previous.body }))
+      github[comments + 2] = [
+        { ...comment, id: 101, body: journalBody([], previousRun, 'Исправлено.') },
+        { ...comment, id: 102, body: previous.body, user: human.user },
+        { ...comment, id: 103, body: 'Обсуждение' },
+      ]
+    })
+    assert.equal(status, resolved ? 0 : 1)
+    assert.ok(summary.includes(journalUrl))
+  })
 }
 
 test('a resolved discrepancy links to the journal update even when the current audit is clean', t => {
   const { status, summary, cwd, log } = analyze(t, reply(updated), ({ github }) => {
-    github[issuesApi + '/77'] = previous
+    github.journal = previous
     github[issuesApi + '/comments/88'] = comment
   })
   assert.equal(status, 0, log)
@@ -303,6 +359,7 @@ test('a resolved discrepancy links to the journal update even when the current a
 })
 
 for (const [scenario, entry] of [
+  ['comment without a result', { ...comment, body: journalBody([], runUrl) }],
   ['comment on another issue', { ...comment, issue_url: issuesApi + '/78' }],
   ['copied comment marker', { ...comment, user: { type: 'User', login: 'alice' } }],
   ['stale update', { ...comment, body: previous.body }],
@@ -310,7 +367,7 @@ for (const [scenario, entry] of [
 ]) {
   test(scenario + ' cannot confirm an update', t => {
     const { status, summary } = analyze(t, reply(updated), ({ github }) => {
-      github[issuesApi + '/77'] = previous
+      github.journal = previous
       github[issuesApi + '/comments/88'] = entry
     })
     assert.equal(status, 1)
@@ -320,14 +377,23 @@ for (const [scenario, entry] of [
   })
 }
 
+const question = { key: 'slot.window', text: "Какая граница верна для 'слота'? Источники расходятся." }
+
+test('an unchanged journal cannot omit a disputed question', t => {
+  const response = { ...clean, questions: [question], journal: { number: 77, action: 'unchanged' } }
+  const { status, summary } = analyze(t, reply(response))
+  assert.equal(status, 1)
+  assert.ok(summary.includes(journalUrl))
+})
+
 test('Summary separates supported findings from disputed cases', t => {
-  const answer = { ...clean, findings: [known], questions: ["Какая граница верна для 'слота'? Источники расходятся."] }
+  const answer = { ...clean, findings: [known], questions: [question] }
   const { summary, status, log } = analyze(t, reply(answer), ({ github }) => {
     github[page + 1] = [olderPublication]
-    github[issuesApi + '/77'].body = [marker, runUrl, finding.problem, answer.questions[0]].join('\n')
+    github.journal.body = journalBody(['q:slot.window', 'f:booking.select-day'], runUrl, finding.problem, question.text)
   })
   assert.equal(status, 0, log)
-  for (const text of [finding.problem, finding.evidence, blob + finding.source, answer.questions[0]]) {
+  for (const text of [finding.problem, finding.evidence, blob + finding.source, question.text]) {
     assert.ok(summary.includes(text))
   }
   assert.match(summary, /вопрос/i)
@@ -341,10 +407,10 @@ for (const [name, answer] of [
   ['agent reports a write error', { complete: false }],
   ['missing comment id', { ...clean, journal: { number: 77, action: 'updated' } }],
   ['untrusted journal link', { ...clean, journal: { number: 'https://example.org/', action: 'created' } }],
-  ['leaked GitHub token', { ...clean, questions: ['fixture-token'] }],
+  ['leaked GitHub token', { ...clean, questions: [{ ...question, text: 'fixture-token' }] }],
   ['unfinished analysis', { ...clean, complete: false }],
   ['wrong type', { ...clean, questions: '' }],
-  ['leaked key', { ...clean, questions: ['fixture-key'] }],
+  ['leaked key', { ...clean, questions: [{ ...question, text: 'fixture-key' }] }],
 ]) {
   test(name + ' fails safely and preserves the original report', t => {
     const { status, summary } = analyze(t, reply(answer))
@@ -370,7 +436,7 @@ test('a new finding links the published incoming issue and journal in Summary', 
   const response = { ...clean, findings: [created] }
   const { status, summary, cwd, log } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = [publication]
-    github[issuesApi + '/77'].body = [marker, runUrl, finding.problem, issueUrl].join('\n')
+    github.journal.body = journalBody(['f:booking.select-day'], runUrl, finding.problem, issueUrl)
   })
   assert.equal(status, 0, log)
   assert.ok(summary.includes(issueUrl))
@@ -396,6 +462,7 @@ for (const [scenario, issue] of [
     const response = { ...clean, findings: [created] }
     const { status, summary } = analyze(t, reply(response), ({ github }) => {
       github[page + 1] = issue ? [{ ...publication, ...issue }] : []
+      github.journal.body = journalBody(['f:booking.select-day'], runUrl, finding.problem, issueUrl)
     })
     assert.equal(status, 1)
     assert.match(summary, /проверка не завершена/i)
@@ -413,7 +480,7 @@ for (const [scenario, source] of [['missing source', undefined], ['outside link'
     const response = { ...clean, findings: [{ ...known, source }] }
     const { status, summary } = analyze(t, reply(response), ({ github }) => {
       github[page + 1] = [human]
-      github[issuesApi + '/77'].body = [marker, runUrl, finding.problem, issueUrl].join('\n')
+      github.journal.body = journalBody(['f:booking.select-day'], runUrl, finding.problem, issueUrl)
     })
     assert.equal(status, 1)
     assert.match(summary, /проверка не завершена/i)
@@ -425,6 +492,7 @@ test('a human report on the second page is known even when the journal is new', 
   const { status, summary, cwd, log } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = firstPage
     github[page + 2] = [human]
+    github.journal.body = journalBody(['f:booking.select-day'], runUrl, finding.problem, issueUrl)
   })
   assert.equal(status, 0, log)
   assert.ok(summary.includes(issueUrl))
@@ -448,7 +516,8 @@ for (const [scenario, change] of [
   test(scenario + ' prevents a successful Summary', t => {
     const response = { ...clean, findings: [known], ...change }
     const { status, summary } = analyze(t, reply(response), ({ github }) => {
-      github[page + 1] = [olderPublication, { ...human, number: 82 }, { ...previous, state: 'open' }]
+      github[page + 1] = [olderPublication, { ...human, number: 82 }]
+      github.journal.body = journalBody(['f:booking.select-day'], runUrl, finding.problem, issueUrl)
     })
     assert.equal(status, 1)
     assert.match(summary, /проверка не завершена/i)
@@ -472,6 +541,7 @@ for (const [issue, action] of [[declined, 'regression'], [completed, 'wontfix']]
     const response = { ...clean, findings: [{ ...known, number: issue.number, action }] }
     const { status, summary } = analyze(t, reply(response), ({ github }) => {
       github[page + 1] = [issue]
+      github.journal.body = journalBody(['f:booking.select-day'], runUrl, finding.problem, issueUrl)
     })
     assert.equal(status, 1)
     assert.match(summary, /проверка не завершена/i)
@@ -485,6 +555,7 @@ test('closed findings distinguish a declined change from a possible regression',
   ] }
   const { status, summary, cwd, log } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = [declined, completed]
+    github.journal.body = journalBody(['f:booking.select-day', 'f:slot.duration'], runUrl, finding.problem, issueUrl)
   })
   assert.equal(status, 0, log)
   assert.ok(summary.includes(issueUrl))
@@ -499,6 +570,7 @@ test('new evidence links to the comment on an existing human issue', t => {
   const response = { ...clean, findings: [{ ...known, action: 'commented', comment: 99 }] }
   const { status, summary, cwd, log } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = [human]
+    github.journal.body = journalBody(['f:booking.select-day'], runUrl, finding.problem, issueUrl)
     github[issuesApi + '/comments/99'] = {
       user: bot, id: 99, issue_url: issuesApi + '/81', body: 'Новое доказательство\n' + runUrl,
     }
@@ -513,6 +585,7 @@ test('a journal comment cannot substantiate publication of evidence on a finding
   const response = { ...clean, findings: [{ ...known, action: 'commented', comment: 88 }] }
   const { status, summary } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = [human]
+    github.journal.body = journalBody(['f:booking.select-day'], runUrl, finding.problem, issueUrl)
     github[issuesApi + '/comments/88'] = comment
   })
   assert.equal(status, 1)
@@ -532,6 +605,7 @@ for (const [scenario, findings] of [
   test(scenario + ' cannot hide new issues published during this attempt', t => {
     const { status, summary } = analyze(t, reply({ ...clean, findings }), ({ github }) => {
       github[page + 1] = publications
+      github.journal.body = journalBody(findings.map(item => 'f:' + item.key), runUrl, 'Итог проверки.')
     })
     assert.equal(status, 1)
     assert.match(summary, /проверка не завершена/i)
@@ -542,6 +616,7 @@ test('the limit excludes the journal but rejects a fourth new issue', t => {
   const response = { ...clean, findings: batch }
   const { status, summary } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = publications
+    github.journal.body = journalBody(['f:owner', 'f:day', 'f:time', 'f:window'], runUrl, 'Найдены четыре проблемы.')
   })
   assert.equal(status, 1)
   assert.match(summary, /проверка не завершена/i)
@@ -552,7 +627,7 @@ test('three issues and a new journal leave overflow visible without a fabricated
   const response = { ...clean, findings: [...batch.slice(0, 3), deferred] }
   const { status, summary, log } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = publications.slice(0, 3)
-    github[issuesApi + '/77'].body += '\n' + deferred.problem
+    github.journal.body = journalBody(['f:owner', 'f:day', 'f:time', 'f:window'], runUrl, deferred.problem)
   })
   assert.equal(status, 0, log)
   assert.match(summary, /лимит/i)
@@ -565,7 +640,8 @@ test('three issues and a new journal leave overflow visible without a fabricated
 test('a reported gh failure keeps verified links after creation without trusting model text', t => {
   const { status, summary } = analyze(t, reply({ complete: false }), ({ github }) => {
     github[page + 1] = [publication, { ...publication, number: 82, user: human.user }, ...firstPage.slice(2)]
-    github[page + 2] = [previous, { ...olderPublication, number: 83 }]
+    github[page + 2] = [{ ...olderPublication, number: 83 }]
+    github.journal = previous
   })
   assert.equal(status, 1)
   assert.match(summary, /проверка не завершена/i)
@@ -574,12 +650,12 @@ test('a reported gh failure keeps verified links after creation without trusting
 })
 
 test('a failed journal update keeps the verified issue link and a retry can record the same issue', t => {
-  const existing = { ...previous, body: marker + '\nРасхождений нет.' }
+  const existing = { ...previous, body: journalBody([], previousRun, 'Расхождений нет.') }
   const published = [publication]
   const first = { ...updated, findings: [created] }
   const failure = analyze(t, reply(first), ({ github }) => {
     github[page + 1] = published
-    github[issuesApi + '/77'] = existing
+    github.journal = existing
   })
   assert.equal(failure.status, 1)
   assert.match(failure.summary, /проверка не завершена/i)
@@ -589,9 +665,9 @@ test('a failed journal update keeps the verified issue link and a retry can reco
   const retry = analyze(t, reply(second), ({ github, env }) => {
     env.GITHUB_RUN_ATTEMPT = '2'
     github[page + 1] = published
-    github[issuesApi + '/77'] = existing
+    github.journal = existing
     github[issuesApi + '/comments/88'] = {
-      ...comment, body: [marker, runUrl.replace('attempts/1', 'attempts/2'), issueUrl, finding.problem].join('\n'),
+      ...comment, body: journalBody(['f:booking.select-day'], runUrl.replace('attempts/1', 'attempts/2'), issueUrl, finding.problem),
     }
   })
   assert.equal(retry.status, 0, retry.log)
@@ -605,6 +681,7 @@ test('an older bot finding with the same key invalidates a claimed new publicati
   const { status, summary } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = [publication, ...firstPage.slice(1)]
     github[page + 2] = [{ ...publication, number: 44, body: publication.body.replace(runUrl, 'old') }]
+    github.journal.body = journalBody(['f:booking.select-day'], runUrl, finding.problem, issueUrl)
   })
   assert.equal(status, 1)
   assert.match(summary, /проверка не завершена/i)

@@ -95,25 +95,31 @@ function isJournal(issue) {
   return !issue.pull_request && isActionsBot(issue) && issue.body?.split(/\r?\n/, 1)[0] === journalMarker
 }
 
+async function* list(read, path) {
+  for (let page = 1; ; page++) {
+    const entries = await read(path + 'per_page=100&page=' + page)
+    if (!Array.isArray(entries)) throw new RunFailure('invalid')
+    yield* entries
+    if (entries.length < 100) break
+  }
+}
+
 async function publications(read, run) {
   const issues = new Map()
-  for (let page = 1; ; page++) {
-    const entries = await read(`?state=all&per_page=100&page=${page}`)
-    for (const issue of entries) {
-      if (id(issue.number) && !issue.pull_request) issues.set(issue.number, issue)
-    }
-    if (entries.length < 100) break
+  for await (const issue of list(read, '?state=all&')) {
+    if (id(issue.number) && !issue.pull_request) issues.set(issue.number, issue)
   }
   const published = new Set()
   for (const issue of issues.values()) {
     if (isActionsBot(issue) && /^<!-- docs-audit-finding:[a-z][a-z0-9.-]* -->\r?\n/.test(issue.body) &&
         issue.body.split(/\r?\n/).includes(run)) published.add(issue.number)
   }
-  return { issues, published }
+  const journals = [...issues.values()].filter(isJournal)
+  return { issues, published, journal: journals.length === 1 ? journals[0] : undefined }
 }
 
 async function verifyFindings(findings, read, env, run, blob) {
-  const { issues, published } = await publications(read, run)
+  const { issues, published, journal } = await publications(read, run)
   for (const { key, number, source, action, comment } of findings) {
     if (action === 'deferred') continue
     const issue = issues.get(number)
@@ -139,24 +145,34 @@ async function verifyFindings(findings, read, env, run, blob) {
     }
   }
   if (published.size) throw new RunFailure('invalid')
+  return journal
 }
 
-async function journalLink({ number, action, comment }, env, run, github, tasks) {
+async function journalLink(report, issue, env, run, github, keys) {
+  const { number, action, comment } = report.journal ?? {}
   if (!id(number) || !['created', 'updated', 'unchanged'].includes(action) ||
       (action === 'updated' ? !id(comment) : comment !== undefined)) throw new RunFailure('invalid')
 
   let link
   try {
-    const issue = await github('/' + number)
-    if (issue.number !== number || !isJournal(issue)) throw new RunFailure('invalid')
+    if (issue?.number !== number) throw new RunFailure('invalid')
     link = `https://github.com/${env.GITHUB_REPOSITORY}/issues/${number}`
-    if (action === 'unchanged') return link
-    if (comment) {
-      const entry = await publishedComment(github, env, number, comment, run)
-      if (!entry.body.startsWith(journalMarker)) throw new RunFailure('invalid')
-    } else if (!issue.body.split(/\r?\n/).includes(run)) throw new RunFailure('invalid')
+    let entry = issue
+    if (comment) entry = await publishedComment(github, env, number, comment, run)
+    if (action === 'unchanged') {
+      for await (const item of list(github, '/' + number + '/comments?')) {
+        if (isJournal(item)) entry = item
+      }
+    }
+    const lines = entry.body.split(/\r?\n/)
+    const recorded = JSON.parse(lines[1]?.match(/^<!-- docs-audit-keys: (.+) -->$/)?.[1])
+    if (!isJournal(entry) || (action !== 'unchanged' && lines[2] !== run) || !lines.slice(3).join('').trim() ||
+        !Array.isArray(recorded) || recorded.length !== keys.size || !recorded.every(key => keys.delete(key))) {
+      throw new RunFailure('invalid')
+    }
     return comment ? `${link}#issuecomment-${comment}` : link
   } catch {
+    const tasks = report.findings.filter(item => item.number).map(item => taskLink(item, env))
     throw new AuditFailure('Не удалось подтвердить запись в журнале аудита.', link, tasks)
   }
 }
@@ -174,9 +190,8 @@ async function summary(answer, env, run) {
   if (complete === false) {
     const failure = new AuditFailure('Агент не завершил проверку или публикацию результатов.')
     try {
-      const { issues, published } = await publications(read, run)
-      const journals = [...issues.values()].filter(isJournal)
-      if (journals.length === 1) failure.link = `https://github.com/${env.GITHUB_REPOSITORY}/issues/${journals[0].number}`
+      const { journal, published } = await publications(read, run)
+      if (journal) failure.link = `https://github.com/${env.GITHUB_REPOSITORY}/issues/${journal.number}`
       failure.tasks = [...published].map(number => taskLink({ number, action: 'created' }, env))
     } catch {
       // GitHub may still be unavailable. Keep the original failure and the run link.
@@ -187,7 +202,7 @@ async function summary(answer, env, run) {
   const sourcePath = /^(?:[\w-]+\/)*[\w.-]+#L[1-9]\d*(?:-L[1-9]\d*)?$/
   const json = JSON.stringify(report)
   if (complete !== true || report.searchComplete !== true || !Array.isArray(findings) || !Array.isArray(questions) ||
-      !questions.every(text) || findings.some(item => !text(item?.problem) || !text(item.evidence) ||
+      questions.some(item => !text(item?.text)) || findings.some(item => !text(item?.problem) || !text(item.evidence) ||
         !text(item.source) || !sourcePath.test(item.source)) || Buffer.byteLength(json) > 32000 ||
       [env.OPENCODE_API_KEY, env.GH_TOKEN].some(key => key && json.includes(key))) {
     throw new RunFailure('invalid')
@@ -195,20 +210,25 @@ async function summary(answer, env, run) {
   const created = findings.filter(item => item.action === 'created').length
   if (created > 3) throw new RunFailure('invalid')
   const keys = new Set()
+  function addKey(prefix, key) {
+    if (typeof key !== 'string' || !/^[a-z][a-z0-9.-]*$/.test(key) || keys.has(prefix + key)) {
+      throw new RunFailure('invalid')
+    }
+    keys.add(prefix + key)
+  }
+  for (const { key } of questions) addKey('q:', key)
   for (const { key, action, number, comment } of findings) {
-    if (typeof key !== 'string' || !/^[a-z][a-z0-9.-]*$/.test(key) || keys.has(key) ||
-        typeof action !== 'string' || !Object.hasOwn(actions, action) ||
+    addKey('f:', key)
+    if (typeof action !== 'string' || !Object.hasOwn(actions, action) ||
         (action === 'commented' ? !id(comment) : comment !== undefined) ||
         (action === 'deferred' ? created !== 3 || number !== undefined :
           !id(number) || number === report.journal?.number)) {
       throw new RunFailure('invalid')
     }
-    keys.add(key)
   }
   const blob = `https://github.com/${env.GITHUB_REPOSITORY}/blob/${env.GITHUB_SHA}/`
-  await verifyFindings(findings, read, env, run, blob)
-  const tasks = findings.filter(item => item.number).map(item => taskLink(item, env))
-  const journal = await journalLink(report.journal ?? {}, env, run, read, tasks)
+  const issue = await verifyFindings(findings, read, env, run, blob)
+  const journal = await journalLink(report, issue, env, run, read, keys)
   const blocks = [`[Журнал аудита документации](${journal})`]
   if (!findings.length && !questions.length) blocks.push('Расхождений нет.')
   if (findings.length && findings.every(item => ['known', 'wontfix'].includes(item.action))) {
@@ -220,7 +240,7 @@ async function summary(answer, env, run) {
     blocks.push(taskLink(item, env))
     blocks.push(`    ${problem} ${evidence}\n\n[Источник](${blob}${source})`)
   }
-  if (questions.length) blocks.push('#### Вопросы для проверки', ...questions.map(question => '    ' + question))
+  if (questions.length) blocks.push('#### Вопросы для проверки', ...questions.map(question => '    ' + question.text))
   return blocks.join('\n\n')
 }
 
@@ -281,16 +301,23 @@ gh api --method POST ${issues} -f title='ЗАГОЛОВОК' -f body='ТЕКСТ
 Задача должна быть понятна и после удаления артефакта.
 Если прошлый запуск не смог обновить журнал, учти уже созданные задачи как известные и восстанови запись
 без повторных публикаций в этих задачах.
-Если журнал отсутствует, создай один даже при отсутствии расхождений:
-gh api --method POST ${issues} -f title='Журнал аудита документации' -f body='ТЕКСТ' --jq .number
-Вместо ТЕКСТ передай маркер в начале, точный URL запуска отдельной строкой без разметки и полный итог на русском.
-Сравни итог с последней записью Bot github-actions[bot] с маркером журнала в начале (изначально это описание).
+В описании и каждом комментарии журнала используй один формат. Вместо ЗАПИСЬ передай текст с переносами строк:
+${journalMarker}
+<!-- docs-audit-keys: ["f:KEY","q:KEY"] -->
+${run}
+ПОЛНЫЙ ИТОГ НА РУССКОМ
+В JSON-массиве укажи по одному элементу для каждой текущей находки (f: и её key) и каждого вопроса
+(q: и его key), для пустого результата используй []. Сохраняй прежние ключи при перефразировании.
+Если журнала до запуска не было, создай один даже при отсутствии расхождений и верни action=created:
+gh api --method POST ${issues} -f title='Журнал аудита документации' -f body='ЗАПИСЬ' --jq .number
+Только для ранее существовавшего журнала сравни итог с последней записью Bot github-actions[bot]
+с маркером журнала в начале (изначально это описание).
 Сравнивай по смыслу, игнорируй порядок, перефразирование, новый SHA или URL запуска,
-переход от «создана» к «уже известна». Если состав находок и вопросов не изменился,
-не добавляй комментарий и верни action=unchanged.
+переход от «создана» к «уже известна». Если состав находок и вопросов не изменился
+и ключи совпадают, не добавляй комментарий и верни action=unchanged.
 При изменении оставь один комментарий в том же журнале, без правок прежних записей:
-gh api --method POST ${issues}/N/comments -f body='ТЕКСТ' --jq .id
-Начни с того же маркера и URL запуска на отдельной строке, перечисли новые и исчезнувшие проблемы, приведи полный
+gh api --method POST ${issues}/N/comments -f body='ЗАПИСЬ' --jq .id
+Верни action=updated. В том же формате перечисли новые и исчезнувшие проблемы, приведи полный
 текущий состав. В каждой записи давай доказательства со ссылками на SHA, спорные выводы
 и основания для ручной проверки. Дай ссылки на связанные задачи.
 При любой ошибке gh, неполном чтении или сомнении в полноте поиска прекрати работу.
@@ -305,7 +332,8 @@ findings — массив подтверждённых расхождений в
 {"key":"ключ","action":"действие","number":N,"problem":"ошибка и её последствия","evidence":"обоснование","source":"путь от корня репозитория#Lномер"},
 где action — created, known, commented, wontfix или regression, N — номер задачи числом.
 Сверх лимита укажи action=deferred, опусти number. Только для commented добавь поле comment с числовым id комментария в задаче.
-questions — массив строк со спорными вопросами и основаниями.
+questions — массив объектов {"key":"ключ","text":"спорный вопрос и основания"}.
+Ключи вопросов задавай по тем же правилам, что и для находок. Префиксы f: и q: нужны только в журнале.
 Если находок или вопросов нет, используй пустые массивы.`
   // Keep external directories closed. Only the temporary copy is visible to read.
   writeFileSync(local, readFileSync(file), { flag: 'wx', mode: 0o600 })
