@@ -62,6 +62,11 @@ def frontend_url(
             server.wait()
 
 
+def save_screenshot(page: Page, filename: str) -> None:
+    if directory := os.environ.get("CALENDAR_SCREENSHOTS"):
+        page.screenshot(path=Path(directory) / filename, full_page=True)
+
+
 def choose_slot(
     page: Page, frontend_url: str, type_name: str, day: str, slot: str
 ) -> None:
@@ -180,6 +185,7 @@ def test_owner_sees_the_guests_confirmed_booking(
             confirmation.get_by_role("button", name="Забронировать ещё")
         ).to_be_visible()
 
+        save_screenshot(guest, "confirmation.png")
         owner.get_by_role("link", name="Предстоящие встречи").click()
         meetings = owner.get_by_role("list", name="Предстоящие встречи")
         meeting = meetings.get_by_role("listitem")
@@ -190,6 +196,7 @@ def test_owner_sees_the_guests_confirmed_booking(
         email_link = meeting.get_by_role("link", name=guest_email, exact=True)
         expect(email_link).to_be_visible()
         expect(email_link).to_have_attribute("href", "mailto:anna%3Fteam@example.com")
+        save_screenshot(owner, "upcoming.png")
         browser.close()
 
 
@@ -862,6 +869,7 @@ def test_guest_recovers_the_accepted_booking_after_midnight(
         guest.get_by_role("button", name="Подтвердить запись").click()
     retry = guest.get_by_role("button", name="Повторить")
     expect(retry).to_be_visible()
+    save_screenshot(guest, "retry.png")
     live_server.set_now("2026-12-08T00:00:01+03:00")
     guest.clock.fast_forward(61_000)
     summary = guest.get_by_role("region", name="Информация")
@@ -881,3 +889,4 @@ def test_guest_recovers_the_accepted_booking_after_midnight(
     assert status == 200
     assert isinstance(upcoming, list)
     assert [meeting["id"] for meeting in upcoming] == [created["id"]]
+    save_screenshot(guest, "retry-confirmation.png")

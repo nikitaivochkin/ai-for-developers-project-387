@@ -184,8 +184,9 @@ mise exec -- node --test .github/scripts/{budget,branches,opencode,opencode-work
 проверьте следующее при ближайшем обновлении, открытии или повторном открытии.
 
 1. Запишите номер PR, время события и полный head SHA. При создании или обновлении
-   [Release Please](../../.github/workflows/release-please.yml) запускает только
-   **Project checks** через `check-release-pr`. Найдите запуск командой
+   [Release Please](../../.github/workflows/release-please.yml) через `check-release-pr`
+   запускает **Project checks** и [Browser evidence](browser-evidence.md).
+   Найдите запуск **Project checks** командой
    `gh run list --workflow check.yml --commit <SHA>`. Сверьте SHA, успех `check`
    и пропуск `publish` по [ADR 0010](../adr/0010-release-verified-commit.md).
 2. Сигнал **OpenCode review request** может отсутствовать или пропустить задание.
