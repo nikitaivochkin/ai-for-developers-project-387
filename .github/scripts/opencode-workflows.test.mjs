@@ -9,6 +9,7 @@ const directory = new URL('../workflows/', import.meta.url)
 const entry = 'opencode.yml'
 const session = 'opencode-session.yml'
 const triage = 'opencode-triage.yml'
+const audit = 'opencode-audit.yml'
 
 function workflow(file) {
   const contents = readFileSync(new URL(file, directory), 'utf8')
@@ -21,7 +22,7 @@ function workflow(file) {
 
 const config = {
   others: Object.fromEntries(readdirSync(directory)
-    .filter(file => /\.ya?ml$/i.test(file) && ![entry, session, triage, 'opencode-review.yml'].includes(file))
+    .filter(file => /\.ya?ml$/i.test(file) && ![entry, session, triage, audit, 'opencode-review.yml'].includes(file))
     .map(file => [file, workflow(file)])),
   triage: workflow(triage),
   entry: workflow(entry),
@@ -616,6 +617,63 @@ test('triage grants the model key only after admission, with read-only tools and
   before(Math.max(cli, skill), model, 'install before credential')
   done()
 })
+
+function checkAudit({ jobs, ...settings }) {
+  fields(audit, settings, {
+    name: 'OpenCode audit',
+    on: { workflow_dispatch: null, schedule: [{ cron: '17 6 * * 1', timezone: 'Europe/Moscow' }] },
+    permissions: {},
+    concurrency: { group: 'opencode-audit', queue: 'max', 'cancel-in-progress': false },
+  })
+  assert.deepEqual(Object.keys(jobs), ['audit'])
+  runner(audit, jobs.audit, 25, { contents: 'read' }, { if: "github.ref == 'refs/heads/master'" })
+  const { control, node, run, action, before, done } = steps(audit, jobs.audit)
+  const collect = run('collect', 'node .github/scripts/audit.mjs collect')
+  const upload = action('actions/upload-artifact', {
+    name: 'docs-audit-${{ github.run_attempt }}', path: '${{ runner.temp }}/docs-audit.json',
+    'if-no-files-found': 'error', 'retention-days': 30,
+  })
+  const install = run('CLI', 'npm install --global @opencode/cli@2.5.1', { 'timeout-minutes': 2 })
+  const model = run('analyze', 'node .github/scripts/audit.mjs analyze', {
+    'timeout-minutes': 21,
+    env: {
+      OPENCODE_API_KEY: '${{ secrets.OPENCODE_API_KEY }}',
+      OPENCODE_CONFIG_CONTENT: {
+        permissions: [
+          { action: '*', resource: '*', effect: 'deny' },
+          ...['read', 'glob', 'grep'].map(action => ({ action, resource: '*', effect: 'allow' })),
+        ],
+        plugins: ['file://${{ github.workspace }}/.github/scripts/no-retry'],
+      },
+    },
+  })
+  before(Math.max(control, node), collect, 'trusted checkout before collection')
+  before(collect, upload, 'collect before upload')
+  before(upload, install, 'artifact required before installing CLI')
+  before(install, model, 'install before key')
+  done()
+}
+
+test('scheduled and manual audits preserve the snapshot before read-only analysis on master', () => {
+  checkAudit(workflow(audit))
+})
+
+for (const [rule, change] of [
+  ['permissions', job => { job.permissions.contents = 'write' }],
+  ['collect unexpected env', job => { command(job, ' collect').env = { KEY: '${{ secrets.OPENCODE_API_KEY }}' } }],
+  ['actions/upload-artifact unexpected continue-on-error', job => {
+    job.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'))['continue-on-error'] = true
+  }],
+  ['analyze unexpected if', job => { command(job, ' analyze').if = 'always()' }],
+  ['if', job => { job.if = "github.event_name == 'workflow_dispatch'" }],
+  ['concurrency', (_, config) => { config.concurrency['cancel-in-progress'] = true }],
+]) {
+  test('audit rejects changes to ' + rule, () => {
+    const config = workflow(audit)
+    change(config.jobs.audit, config)
+    assert.throws(() => checkAudit(config), { message: audit + ' ' + rule })
+  })
+}
 
 const reviewFile = 'opencode-review.yml'
 const requestFile = 'opencode-review-request.yml'
