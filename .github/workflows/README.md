@@ -21,15 +21,16 @@ Actions to create and approve pull requests**. Права по умолчани�
 календаря (`559fe11`). Следующие выпуски учитывают изменения с предыдущего релиза.
 Коммит `fix` увеличивает patch, `feat` — minor.
 
-В релизном PR проверьте версию, `CHANGELOG.md` и результат **Project checks**
-для последнего коммита. Push с репозиторным `GITHUB_TOKEN` не запускает
-проверки автоматически. Когда Release Please создаёт или обновляет PR,
-workflow явно вызывает `check.yml` и `browser-evidence.yml` с `workflow_dispatch`
-для его ветки. [Откройте браузерный артефакт](../../docs/agents/browser-evidence.md)
-и сверьте SHA.
-В результате `mise run check` выполняется на SHA головы PR. Если проверку
-нужно повторить отдельно, выберите релизную ветку при ручном запуске
-**Project checks**.
+В релизном PR проверьте версию, `CHANGELOG.md` и изменения workflow.
+**Project checks** и **Browser evidence** запускаются по событию `pull_request`
+на коммите автора. Для PR от `GITHUB_TOKEN` GitHub может [запросить подтверждение](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs).
+Пользователь с правом записи после проверки изменений нажимает **Approve workflows to run**
+в блоке слияния. Это разрешает запуск проверок. Решение о выпуске принимается отдельно.
+
+Сверьте [обе обязательные проверки](../../docs/agents/verification.md#обязательные-проверки-pr)
+и [артефакт Chromium](../../docs/agents/browser-evidence.md) с текущим SHA.
+Для повтора после временного сбоя используйте **Re-run failed jobs** исходного
+запуска `pull_request`. Ручной **Run workflow** предназначен для диагностики.
 
 Слиянием релизного PR в `master` вы одобряете выпуск. Откройте **Project checks**
 для push коммита слияния. Задание `publish` начнётся только после успеха всего

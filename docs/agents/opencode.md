@@ -71,15 +71,10 @@
 запрещены. Обязательных одобрений — 0, поскольку агент открывает PR от имени
 владельца. Решение о слиянии человек фиксирует в обсуждении.
 
-В списке обязательных проверок должно быть задание `check` от GitHub Actions
-из [Project checks](../../.github/workflows/check.yml). Одного включения
-`Require status checks to pass` с пустым списком недостаточно. На первом PR
-проверьте, что GitHub блокирует слияние до успеха `check` на новом SHA.
-После обновления ветки повторите сверку.
-
-После третьего PR сделайте независимую браузерную проверку обязательной,
-когда подтвердите её запуск на обычном и релизном PR. Авторевью и
-`hexlet-check` в список обязательных проверок не входят.
+В списке обязательных проверок два задания от GitHub Actions — `check`
+из [Project checks](../../.github/workflows/check.yml) и `chromium` из
+[Browser evidence](browser-evidence.md). [Проверяйте оба](verification.md#обязательные-проверки-pr)
+после каждого обновления PR. Авторевью и `hexlet-check` в этот список не входят.
 
 ### 1. Бюджет и диагностика
 
@@ -183,11 +178,8 @@ mise exec -- node --test .github/scripts/{budget,branches,opencode,opencode-work
 сверьте комментарии до и после push с обоими SHA. Для релизного PR
 проверьте следующее при ближайшем обновлении, открытии или повторном открытии.
 
-1. Запишите номер PR, время события и полный head SHA. При создании или обновлении
-   [Release Please](../../.github/workflows/release-please.yml) через `check-release-pr`
-   запускает **Project checks** и [Browser evidence](browser-evidence.md).
-   Найдите запуск **Project checks** командой
-   `gh run list --workflow check.yml --commit <SHA>`. Сверьте SHA, успех `check`
+1. Запишите номер PR, время события и полный head SHA. Сверьте
+   [обязательные проверки PR](verification.md#обязательные-проверки-pr)
    и пропуск `publish` по [ADR 0010](../adr/0010-release-verified-commit.md).
 2. Сигнал **OpenCode review request** может отсутствовать или пропустить задание.
    В Actions ищите **OpenCode review #<номер> <SHA>** по имени запуска за это
