@@ -1,0 +1,66 @@
+name: OpenCode audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 6 * * 1'
+      timezone: Europe/Moscow
+
+permissions: {}
+
+concurrency:
+  group: opencode-audit
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Verify master ref
+        run: test "$GITHUB_REF" = refs/heads/master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Collect audit report
+        run: node .github/scripts/audit.mjs collect
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: docs-audit-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/docs-audit.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Install OpenCode
+        timeout-minutes: 2
+        run: npm install --global @opencode/cli@2.5.1
+      - name: Report failed audit preparation
+        if: failure()
+        run: |
+          echo "### Проверка не завершена · [Запуск](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Run OpenCode
+        timeout-minutes: 21
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG_CONTENT: >-
+            {"permissions":[
+              {"action":"*","resource":"*","effect":"deny"},
+              {"action":"read","resource":"*","effect":"allow"},
+              {"action":"glob","resource":"*","effect":"allow"},
+              {"action":"grep","resource":"*","effect":"allow"},
+              {"action":"shell","resource":"gh repo view ${{ github.repository }} --json nameWithOwner","effect":"allow"},
+              {"action":"shell","resource":"gh api --method GET repos/${{ github.repository }}/issues *","effect":"allow"},
+              {"action":"shell","resource":"gh api --method GET repos/${{ github.repository }}/issues/*/comments *","effect":"allow"},
+              {"action":"shell","resource":"gh api --method POST repos/${{ github.repository }}/issues -f title=*","effect":"allow"},
+              {"action":"shell","resource":"gh api --method POST repos/${{ github.repository }}/issues/*/comments -f body=*","effect":"allow"}],
+             "plugins":["file://${{ github.workspace }}/.github/scripts/no-retry"]}
+        run: node .github/scripts/audit.mjs analyze
