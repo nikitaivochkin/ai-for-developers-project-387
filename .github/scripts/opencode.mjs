@@ -54,12 +54,12 @@ async function runCLI(task, prompt, options) {
   }
 }
 
-const cliMinutes = 20
+const manualCliTimeout = 90 * 60_000
+const automaticCliTimeout = 20 * 60_000
 // Only these codes cross the step boundary. Never forward CLI output or exception text.
 const failures = new Map([
   ['limit_exhausted', 'Бюджет ручных запусков исчерпан, нужен человек.'],
   ['duplicate', 'Команда уже получила допуск.'],
-  ['timeout', `OpenCode не уложился в ${cliMinutes} минут. Поручение могло быть выполнено частично. Проверьте результат перед повторным запуском.`],
   ['provider_timeout', 'Истекло время ожидания ответа провайдера модели.'],
   ['provider', 'OpenCode сообщил об ошибке провайдера модели.'],
   ['retry', 'OpenCode запросил повторную попытку. Автоматические повторы отключены.'],
@@ -70,14 +70,19 @@ const failures = new Map([
   ['invalid', 'CLI OpenCode не вернул корректный итоговый ответ.'],
 ])
 
+function failureMessage(code, timeout) {
+  if (code !== 'timeout') return failures.get(code)
+  return `OpenCode не уложился в ${timeout / 60_000} минут. Поручение могло быть выполнено частично. Проверьте результат перед повторным запуском.`
+}
+
 export class RunFailure extends Error {
-  constructor(code) {
-    super(failures.get(code))
+  constructor(code, timeout) {
+    super(failureMessage(code, timeout))
     this.code = code
   }
 }
 
-function launch(task, message, { cwd, env = process.env, timeout = cliMinutes * 60_000 }) {
+function launch(task, message, { cwd, env = process.env, timeout = automaticCliTimeout }) {
   const { PATH, HOME, GH_TOKEN, OPENCODE_API_KEY, OPENCODE_CONFIG_CONTENT } = env
   const args = [
     'run', '--standalone', '--auto', '--archived', '--format', 'json',
@@ -96,7 +101,7 @@ function launch(task, message, { cwd, env = process.env, timeout = cliMinutes * 
     let finished = false
     // CLI and its private server belong to a separate process group on the Linux runner.
     const stop = code => {
-      reject(new RunFailure(code))
+      reject(new RunFailure(code, timeout))
       try {
         process.kill(-child.pid, 'SIGKILL')
       } catch (error) {
@@ -211,7 +216,7 @@ async function main(mode, cwd) {
     if (task.pr && env.ADMISSION !== attempt) throw new Error('Missing admission')
     if (!env.OPENCODE_API_KEY?.trim()) throw new Error('Missing model credential')
     const prompt = await promptFor(task, event)
-    const { answer: result, attachment } = await runOpenCode(task, prompt, { cwd })
+    const { answer: result, attachment } = await runOpenCode(task, prompt, { cwd, timeout: manualCliTimeout })
     let answer = result.replace(/(?:^|\r?\n)OPENCODE_PUBLISH$/, '').trimEnd()
     if (!answer) throw new RunFailure('invalid')
     const patch = answer !== result && cwd ? stagedPatch(cwd, attachment) : null
@@ -267,7 +272,7 @@ async function main(mode, cwd) {
     }
     const failure = env.CHECK_OUTCOME === 'failure'
       ? 'Проверка изменений не прошла. Ветка не отправлена.'
-      : `${reason} — ${failures.get(code) ?? 'OpenCode не смог выполнить запрос.'}`
+      : `${reason} — ${failureMessage(code, manualCliTimeout) ?? 'OpenCode не смог выполнить запрос.'}`
     const body = env.AGENT_OUTCOME !== 'success'
       ? `${failure} [Запуск Actions](${url})`
       : env.ANSWER
