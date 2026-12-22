@@ -475,6 +475,60 @@ const human = {
 }
 const firstPage = Array.from({ length: 100 }, (_, i) => ({ number: 200 - i, pull_request: {} }))
 
+function verifyUpdate(t, delays) {
+  return analyze(t, reply(updated), ({ github, env, write }) => {
+    github.journal = previous
+    github[issuesApi + '/comments/88'] = comment
+    // The last request reads the journal comment. All preceding requests read issue pages.
+    for (let i = 1; i < delays.length - 1; i++) github[page + i] = firstPage
+    github[page + (delays.length - 1)] = []
+    env.NODE_OPTIONS += ' --import=./latency.mjs'
+    write('latency.mjs', `
+      const delays = ${JSON.stringify(delays)}
+      const timers = []
+      let now = 0
+      AbortSignal.timeout = ms => {
+        const controller = new AbortController()
+        timers.push({ at: now + ms, controller })
+        return controller.signal
+      }
+      const fetch = globalThis.fetch
+      globalThis.fetch = async (url, options) => {
+        if (url.startsWith('https://api.github.com/')) {
+          now += delays.shift() ?? 0
+          for (const { at, controller } of timers) {
+            if (now >= at) controller.abort()
+          }
+          options.signal?.throwIfAborted()
+        }
+        return fetch(url, options)
+      }
+    `)
+  })
+}
+
+test('GitHub verification gives the journal request its own ten seconds after reading issues', t => {
+  const { status, summary, log } = verifyUpdate(t, [6_000, 9_999])
+  assert.equal(status, 0, log)
+  assert.ok(summary.includes(journalUrl + '#issuecomment-88'))
+})
+
+test('GitHub verification stops a single slow request even with time left for the audit', t => {
+  const { status, summary } = verifyUpdate(t, [6_000, 10_001])
+  assert.equal(status, 1)
+  assert.match(summary, /проверка не завершена/i)
+  assert.ok(summary.includes(journalUrl))
+})
+
+test('GitHub verification shares a thirty-second limit across issue pages and the journal', t => {
+  const within = verifyUpdate(t, [8_000, 8_000, 8_000, 5_999])
+  assert.equal(within.status, 0, within.log)
+  const over = verifyUpdate(t, [8_000, 8_000, 8_000, 6_001])
+  assert.equal(over.status, 1)
+  assert.match(over.summary, /проверка не завершена/i)
+  assert.ok(over.summary.includes(journalUrl))
+})
+
 for (const [scenario, source] of [['missing source', undefined], ['outside link', '../bad#L4']]) {
   test(scenario + ' invalidates an otherwise verified finding', t => {
     const response = { ...clean, findings: [{ ...known, source }] }

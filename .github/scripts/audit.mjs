@@ -64,10 +64,12 @@ function isActionsBot(entry) {
 
 function githubReader(env) {
   const issues = `https://api.github.com/repos/${env.GITHUB_REPOSITORY}/issues`
-  const signal = AbortSignal.timeout(10_000)
+  // The 21-minute step also covers up to 20 minutes of CLI time and two usage checks.
+  const deadline = AbortSignal.timeout(30_000)
   return async function read(path) {
     const response = await fetch(`${issues}${path}`, {
-      headers: { Authorization: `Bearer ${env.GH_TOKEN}` }, signal, redirect: 'error',
+      headers: { Authorization: `Bearer ${env.GH_TOKEN}` }, redirect: 'error',
+      signal: AbortSignal.any([deadline, AbortSignal.timeout(10_000)]),
     })
     if (!response.ok) throw new RunFailure('invalid')
     return response.json()
