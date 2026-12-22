@@ -16,7 +16,7 @@ handlers = CalendarApi()
 
 @router.{{#lambda.lowercase}}{{httpMethod}}{{/lambda.lowercase}}(
     "{{{path}}}",
-    response_model_exclude_none=True,
+    response_model_exclude_unset=True,
     responses={
         {{#responses}}
         {{code}}: {"description": "{{{message}}}"{{#dataType}}, "model": {{dataType}}{{/dataType}}},

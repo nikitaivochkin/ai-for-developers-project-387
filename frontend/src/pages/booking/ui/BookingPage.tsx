@@ -103,6 +103,7 @@ export function BookingPage() {
   function bookAgain() {
     confirmation.form.reset();
     confirmation.reset();
+    confirmation.clearMultilineTopic();
     setSlot(undefined);
     setShowContacts(false);
   }
@@ -199,6 +200,8 @@ export function BookingPage() {
                   error={formError}
                   retryable={confirmation.retryable}
                   onContactsChange={confirmation.reset}
+                  onMultilineTopicPaste={confirmation.rejectMultilineTopic}
+                  onTopicEdit={confirmation.handleTopicEdit}
                   onChangeSlot={() => setShowContacts(false)}
                   pending={confirmation.isPending}
                 />

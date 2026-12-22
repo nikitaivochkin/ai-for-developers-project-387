@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { formatMeetingTime } from "@/entities/meeting";
+import { formatMeetingTime, MeetingTopic } from "@/entities/meeting";
 import { getProblemMessage, type UpcomingMeeting } from "@/shared/api";
 import { useUpcomingMeetings } from "../api/upcoming-meetings.query";
 
 export function UpcomingMeetingsPage() {
   const { data: meetings, error, isPending } = useUpcomingMeetings();
   return (
-    <section aria-labelledby="schedule-title" className="max-w-3xl space-y-6">
+    <section aria-labelledby="schedule-title" className="max-w-3xl min-w-0 space-y-6">
       <h1 id="schedule-title" className="text-4xl font-bold tracking-tight text-slate-950">
         Предстоящие встречи
       </h1>
@@ -46,13 +46,16 @@ function UpcomingList({ meetings }: { meetings: UpcomingMeeting[] }) {
   return (
     <ol aria-labelledby="schedule-title" className="space-y-3">
       {upcoming.map((meeting) => (
-        <li key={meeting.id} className="rounded-xl border border-slate-200 bg-white p-5">
+        <li key={meeting.id} className="min-w-0 rounded-xl border border-slate-200 bg-white p-5">
           <p className="text-sm text-slate-600">{formatMeetingTime(meeting)}</p>
-          <h2 className="mt-1 text-xl font-semibold">{meeting.meetingTypeName}</h2>
-          <p className="mt-3">{meeting.guestName}</p>
+          <h2 className="mt-1 text-xl font-semibold [overflow-wrap:anywhere]">
+            {meeting.meetingTypeName}
+          </h2>
+          <MeetingTopic topic={meeting.topic} className="mt-3" />
+          <p className="mt-3 [overflow-wrap:anywhere]">{meeting.guestName}</p>
           <a
             href={`mailto:${encodeURIComponent(meeting.email).replace("%40", "@")}`}
-            className="break-all text-sm underline"
+            className="block min-w-0 break-all text-sm underline"
           >
             {meeting.email}
           </a>
