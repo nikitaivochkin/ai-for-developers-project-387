@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.0](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.8.0...v0.9.0) (2026-12-22)
+
+
+### Features
+
+* **calendar:** добавить тему встречи при записи и в расписании ([#25](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/25)) ([#56](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/56)) ([3dbedf7](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/3dbedf7869857a9ffc85c18cf4c0c8f7a4e48258))
+
+
+### Bug Fixes
+
+* **ci:** увеличить таймаут ручных сессий OpenCode до 90 минут ([#39](https://github.com/nikitaivochkin/ai-for-developers-project-387/issues/39)) ([98ba362](https://github.com/nikitaivochkin/ai-for-developers-project-387/commit/98ba362d1b137dd1e8d6c5d6ca12830f30e27c73))
+
 ## [0.8.0](https://github.com/nikitaivochkin/ai-for-developers-project-387/compare/v0.7.0...v0.8.0) (2026-12-22)
 
 
