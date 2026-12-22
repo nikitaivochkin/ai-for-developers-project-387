@@ -589,8 +589,8 @@ test('triage grants the model key only after admission, with read-only tools and
 
 const reviewFile = 'opencode-review.yml'
 const requestFile = 'opencode-review-request.yml'
-const prNumber = '${{ github.event.workflow_run.pull_requests[0].number || inputs.number }}'
-const headSha = '${{ github.event.workflow_run.head_sha || inputs.sha }}'
+const prNumber = '${{ github.event.workflow_run.pull_requests[0].number }}'
+const headSha = '${{ github.event.workflow_run.head_sha }}'
 
 test('PR signal cannot run candidate code, use secrets or write to GitHub', () => {
   const signal = workflow(requestFile)
@@ -598,7 +598,8 @@ test('PR signal cannot run candidate code, use secrets or write to GitHub', () =
     on: { pull_request: { types: ['opened', 'synchronize', 'reopened', 'ready_for_review'] } },
     permissions: {},
     jobs: { request: {
-      if: '!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository',
+      if: 'github.event.pull_request.user.login == github.repository_owner && !github.event.pull_request.draft && ' +
+        'github.event.pull_request.head.repo.full_name == github.repository',
       'runs-on': 'ubuntu-latest', 'timeout-minutes': 1, steps: [{ run: 'echo "Review requested"' }],
     } },
   })
@@ -609,7 +610,6 @@ test('review serializes identical heads through publication and cancels outdated
   fields(reviewFile, settings, {
     on: {
       workflow_run: { workflows: ['OpenCode review request'], types: ['completed'] },
-      workflow_dispatch: { inputs: { number: { required: true, type: 'string' }, sha: { required: true, type: 'string' } } },
     },
     permissions: {}, 'run-name': 'OpenCode review #' + prNumber + ' ' + headSha,
     env: { PR_NUMBER: prNumber, HEAD_SHA: headSha },
@@ -618,9 +618,9 @@ test('review serializes identical heads through publication and cancels outdated
   assert.deepEqual(Object.keys(jobs).sort(), ['analyze', 'authorize', 'publish'])
   const { authorize, analyze, publish } = jobs
   runner('review authorize', authorize, 3, { contents: 'read', 'pull-requests': 'read' }, {
-    if: "github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || " +
-      "(github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && " +
-      "github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.pull_requests[0].number))",
+    if: "github.ref == 'refs/heads/master' && " +
+      "github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && " +
+      "github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.pull_requests[0].number",
     concurrency: { group: 'review-auth-' + prNumber, queue: 'max', 'cancel-in-progress': false },
     outputs: { eligible: '${{ steps.auth.outputs.eligible }}' },
   })
@@ -686,16 +686,44 @@ test('only the admitted review CLI gets a model key, only publish posts the vali
   done()
 })
 
-test('Release Please requests review on master for its own PR and head', () => {
-  const { release, 'review-release-pr': review } = workflow('release-please.yml').jobs
-  assert.equal(release.outputs.number, '${{ steps.release.outputs.pr && fromJSON(steps.release.outputs.pr).number }}')
-  runner('review release', review, 3, { actions: 'write', 'pull-requests': 'read' }, {
-    needs: 'release', if: "needs.release.outputs.branch == 'release-please--branches--master'",
+test('Release Please only prepares the PR and dispatches checks on its head branch', () => {
+  const { jobs, ...settings } = workflow('release-please.yml')
+  fields('Release Please', settings, {
+    on: { push: { branches: ['master'] }, workflow_dispatch: null },
+    permissions: {}, concurrency: { group: 'release-please-master', 'cancel-in-progress': false },
   })
-  assert.equal(review.steps.length, 1)
-  fields('dispatch', review.steps[0], {
-    env: { ...token, NUMBER: '${{ needs.release.outputs.number }}' },
-    run: 'sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .head.sha)\n' +
-      'gh workflow run opencode-review.yml --repo "$GITHUB_REPOSITORY" --ref master -f number="$NUMBER" -f sha="$sha"\n',
+  assert.deepEqual(Object.keys(jobs).sort(), ['check-release-pr', 'release'])
+  fields('release', jobs.release, {
+    if: "github.ref == 'refs/heads/master'", 'runs-on': 'ubuntu-latest',
+    permissions: { contents: 'write', 'pull-requests': 'write', issues: 'write' },
+    outputs: { branch: '${{ steps.release.outputs.pr && fromJSON(steps.release.outputs.pr).headBranchName }}' },
+    steps: [{
+      id: 'release', uses: 'googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7',
+      with: { 'target-branch': 'master', 'skip-github-release': true },
+    }],
   })
+  fields('check-release-pr', jobs['check-release-pr'], {
+    needs: 'release', if: "needs.release.outputs.branch != ''", 'runs-on': 'ubuntu-latest',
+    permissions: { actions: 'write' },
+    steps: [{
+      name: 'Run Project checks on the release PR head',
+      env: { ...token, RELEASE_BRANCH: '${{ needs.release.outputs.branch }}' },
+      run: 'gh workflow run check.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_BRANCH"',
+    }],
+  })
+})
+
+test('Project checks publishes only after checking the same master push', () => {
+  const { on, jobs: { check, publish, prepare } } = workflow('check.yml')
+  assert.deepEqual(on, { push: null, workflow_dispatch: null })
+  assert.equal(check.steps[0].with.ref, undefined)
+  assert.ok(check.steps.some(step => step.run === 'mise run check'))
+  assert.equal(publish.needs, 'check')
+  assert.deepEqual(condition(publish.if), condition(
+    "needs.check.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/master' && " +
+    "github.event.ref == 'refs/heads/master' && github.event.after == github.sha && !github.event.deleted"))
+  assert.equal(publish.steps[0].with.ref, '${{ github.sha }}')
+  assert.equal(publish.steps.at(-1).run, 'node .github/scripts/publish-release.mjs')
+  assert.equal(prepare.needs, 'publish')
+  assert.equal(prepare.if, "needs.publish.outputs.prepare == 'true'")
 })

@@ -34,17 +34,13 @@ function eligible(pr, env) {
   if (pr.state !== 'open' || pr.draft !== false || String(pr.number) !== env.PR_NUMBER ||
       !head?.ref || head.sha !== env.HEAD_SHA || head.repo?.full_name !== env.GITHUB_REPOSITORY ||
       base?.repo?.full_name !== env.GITHUB_REPOSITORY) return false
-  if (user?.type === 'User') {
-    return env.GITHUB_EVENT_NAME === 'workflow_run' && user.login === env.GITHUB_REPOSITORY_OWNER
-  }
-  return user?.type === 'Bot' && user.login === 'github-actions[bot]' && user.id === 41898282 &&
-    base.ref === 'master' && head.ref === 'release-please--branches--master' &&
-    pr.labels?.some(label => label.name === 'autorelease: pending')
+  return user?.type === 'User' && user.login === env.GITHUB_REPOSITORY_OWNER &&
+    head.ref !== 'release-please--branches--master'
 }
 
 export async function review(mode, env) {
   if (!/^[1-9]\d*$/.test(env.PR_NUMBER) || !/^[a-f0-9]{40}$/.test(env.HEAD_SHA) ||
-      !['workflow_run', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME)) throw new Error('Invalid event')
+      env.GITHUB_EVENT_NAME !== 'workflow_run') throw new Error('Invalid event')
   const output = (key, value) => appendFileSync(env.GITHUB_OUTPUT, key + '=' + value + '\n')
   if (mode === 'analyze') return output('result', await analyze(env))
   const api = github(env)

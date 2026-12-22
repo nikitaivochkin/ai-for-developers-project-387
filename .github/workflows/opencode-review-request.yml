@@ -9,7 +9,10 @@ permissions: {}
 # No checkout, artifacts or secrets cross from the PR to the trusted reviewer.
 jobs:
   request:
-    if: '!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository'
+    if: >-
+      github.event.pull_request.user.login == github.repository_owner &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
