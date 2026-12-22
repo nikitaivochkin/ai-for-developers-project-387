@@ -1,13 +1,13 @@
 """Calendar acceptance in Chromium with independent owner and guest sessions."""
 
 import os
-import socket
 import sqlite3
 import subprocess
 import time
 from collections.abc import Generator, Iterator
 from contextlib import ExitStack, contextmanager
 from datetime import date, datetime, timedelta
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -42,14 +42,23 @@ def frontend_url(
     )
     try:
         deadline = time.monotonic() + 30
+        # Vite briefly binds the port before its HTTP server starts.
         while server.poll() is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                pytest.fail("Vite did not start within 30 seconds")
+            connection = HTTPConnection(
+                host, free_tcp_port, timeout=min(0.5, remaining)
+            )
             try:
-                with socket.create_connection((host, free_tcp_port), timeout=0.5):
+                connection.request("GET", "/")
+                if connection.getresponse().status == 200:
                     break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    pytest.fail("Vite did not start within 30 seconds")
-                time.sleep(0.1)
+            except (OSError, HTTPException):
+                pass
+            finally:
+                connection.close()
+            time.sleep(0.1)
         else:
             pytest.fail(f"Vite exited with status {server.returncode}")
         yield f"http://{host}:{free_tcp_port}"
