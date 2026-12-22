@@ -21,7 +21,7 @@ function workflow(file) {
 
 const config = {
   others: Object.fromEntries(readdirSync(directory)
-    .filter(file => /\.ya?ml$/i.test(file) && ![entry, session, triage].includes(file))
+    .filter(file => /\.ya?ml$/i.test(file) && ![entry, session, triage, 'opencode-review.yml'].includes(file))
     .map(file => [file, workflow(file)])),
   triage: workflow(triage),
   entry: workflow(entry),
@@ -140,6 +140,7 @@ function steps(where, job) {
   const control = action('actions/checkout', {
     'persist-credentials': false,
     ...(admission || sessionJob ? { ref: 'refs/heads/master' } : {}),
+    ...(where.startsWith('review ') ? { ref: '${{ github.sha }}' } : {}),
     ...(sessionJob ? { path: 'control' } : {}),
   }, sessionJob ? { id: 'checkout', ...deadline } : {})
   const node = action('actions/setup-node', { 'node-version': 24, 'package-manager-cache': false }, deadline)
@@ -584,4 +585,116 @@ test('triage grants the model key only after admission, with read-only tools and
   before(prepare, Math.min(cli, skill), 'admit before installing')
   before(Math.max(cli, skill), model, 'install before credential')
   done()
+})
+
+const reviewFile = 'opencode-review.yml'
+const requestFile = 'opencode-review-request.yml'
+const prNumber = '${{ github.event.workflow_run.pull_requests[0].number || inputs.number }}'
+const headSha = '${{ github.event.workflow_run.head_sha || inputs.sha }}'
+
+test('PR signal cannot run candidate code, use secrets or write to GitHub', () => {
+  const signal = workflow(requestFile)
+  fields(requestFile, signal, {
+    on: { pull_request: { types: ['opened', 'synchronize', 'reopened', 'ready_for_review'] } },
+    permissions: {},
+    jobs: { request: {
+      if: '!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository',
+      'runs-on': 'ubuntu-latest', 'timeout-minutes': 1, steps: [{ run: 'echo "Review requested"' }],
+    } },
+  })
+})
+
+test('review serializes identical heads through publication and cancels outdated PR analysis', () => {
+  const { jobs, ...settings } = workflow(reviewFile)
+  fields(reviewFile, settings, {
+    on: {
+      workflow_run: { workflows: ['OpenCode review request'], types: ['completed'] },
+      workflow_dispatch: { inputs: { number: { required: true, type: 'string' }, sha: { required: true, type: 'string' } } },
+    },
+    permissions: {}, 'run-name': 'OpenCode review #' + prNumber + ' ' + headSha,
+    env: { PR_NUMBER: prNumber, HEAD_SHA: headSha },
+    concurrency: { group: 'review-head-' + prNumber + '-' + headSha, queue: 'max', 'cancel-in-progress': false },
+  })
+  assert.deepEqual(Object.keys(jobs).sort(), ['analyze', 'authorize', 'publish'])
+  const { authorize, analyze, publish } = jobs
+  runner('review authorize', authorize, 3, { contents: 'read', 'pull-requests': 'read' }, {
+    if: "github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || " +
+      "(github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && " +
+      "github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.pull_requests[0].number))",
+    outputs: { eligible: '${{ steps.auth.outputs.eligible }}' },
+  })
+  runner('review analyze', analyze, 32, {
+    contents: 'read', 'pull-requests': 'read', issues: 'read', actions: 'read', checks: 'read', statuses: 'read',
+  }, {
+    needs: 'authorize', if: "needs.authorize.outputs.eligible == 'true'",
+    concurrency: { group: 'review-pr-' + prNumber, 'cancel-in-progress': true },
+    outputs: {
+      result: '${{ steps.run.outputs.result }}', decision: '${{ steps.gate.outputs.decision }}',
+      failure: '${{ steps.run.outputs.failure }}',
+    },
+  })
+  runner('review publish', publish, 4, { contents: 'read', 'pull-requests': 'write' }, {
+    needs: 'analyze',
+    if: "!cancelled() && (needs.analyze.result == 'failure' || needs.analyze.outputs.result != '' || " +
+      "needs.analyze.outputs.decision == 'limit_exhausted')",
+  })
+})
+
+test('only the admitted review CLI gets a model key, only publish posts the validated result', () => {
+  const { authorize, analyze, publish } = workflow(reviewFile).jobs
+  const script = 'node .github/scripts/review.mjs '
+  for (const [job, mode, options] of [
+    [authorize, 'authorize', { id: 'auth', env: token }],
+    [publish, 'publish', { env: {
+      ...token, REVIEW_RESULT: '${{ needs.analyze.outputs.result }}',
+      REVIEW_FAILURE: "${{ needs.analyze.outputs.decision == 'limit_exhausted' && 'limit_exhausted' || needs.analyze.outputs.failure }}",
+    } }],
+  ]) {
+    const { control, node, run, before, done } = steps('review ' + mode, job)
+    before(Math.max(control, node), run(mode, script + mode, options), 'trusted controller')
+    done()
+  }
+  const { control, node, run, before, done } = steps('review analyze', analyze)
+  const gate = run('gate', script + 'gate', { id: 'gate', env: token, 'timeout-minutes': 3 })
+  const admit = run('admit', 'echo "admission=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"', {
+    id: 'admit', name: 'OpenCode admission', if: "steps.gate.outputs.decision == 'admitted'",
+  })
+  const prepare = run('prepare', script + 'prepare', {
+    id: 'prepare', env: token, if: "steps.admit.outputs.admission != ''", 'timeout-minutes': 3,
+  })
+  const ready = "steps.prepare.outputs.ready == 'true'"
+  const install = run('CLI', 'npm install --global @opencode/cli@2.5.1', { if: ready, 'timeout-minutes': 2 })
+  const model = run('analyze', script + 'analyze', {
+    id: 'run', if: ready, 'timeout-minutes': 21,
+    env: {
+      ADMISSION: '${{ steps.admit.outputs.admission }}', OPENCODE_API_KEY: '${{ secrets.OPENCODE_API_KEY }}',
+      OPENCODE_CONFIG_CONTENT: {
+        permissions: [
+          { action: '*', resource: '*', effect: 'deny' },
+          ...['read', 'glob', 'grep'].map(action => ({ action, resource: '*', effect: 'allow' })),
+        ],
+        plugins: ['file://${{ github.workspace }}/.github/scripts/no-retry'],
+      },
+    },
+  })
+  before(Math.max(control, node), gate, 'trusted checkout')
+  before(gate, admit, 'budget')
+  before(admit, prepare, 'charge before preparation')
+  before(prepare, install, 'head before install')
+  before(install, model, 'install before key')
+  done()
+})
+
+test('Release Please requests review on master for its own PR and head', () => {
+  const { release, 'review-release-pr': review } = workflow('release-please.yml').jobs
+  assert.equal(release.outputs.number, '${{ steps.release.outputs.pr && fromJSON(steps.release.outputs.pr).number }}')
+  runner('review release', review, 3, { actions: 'write', 'pull-requests': 'read' }, {
+    needs: 'release', if: "needs.release.outputs.branch == 'release-please--branches--master'",
+  })
+  assert.equal(review.steps.length, 1)
+  fields('dispatch', review.steps[0], {
+    env: { ...token, NUMBER: '${{ needs.release.outputs.number }}' },
+    run: 'sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .head.sha)\n' +
+      'gh workflow run opencode-review.yml --repo "$GITHUB_REPOSITORY" --ref master -f number="$NUMBER" -f sha="$sha"\n',
+  })
 })

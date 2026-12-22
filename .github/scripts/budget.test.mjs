@@ -63,10 +63,10 @@ test('one-session override applies only to the configured manual PR', async t =>
   assert.equal(await budget(task, { ...env, OPENCODE_LIMIT_ONE_PR: '43' }), 'admitted')
 })
 
-test('future review sessions get all five slots independently of manual runs', async t => {
+test('review sessions get all five slots independently of manual runs', async t => {
   const review = { ...task, role: 'review', eventKey: 'pull_request-123' }
   const runs = [run(90, review.eventKey, 42, 'review'), run(8), run(9)]
-  history(t, runs, id => [job(id)], 'opencode-review.yml')
+  history(t, runs, id => [{ ...job(id), name: 'analyze' }], 'opencode-review.yml')
   for (let id = 1; id <= 5; id++) {
     runs.push(run(id, 'pull_request-' + id, 42, 'review'))
     assert.equal(await budget(review, { ...env, OPENCODE_LIMIT_ONE_PR: '42' }), id < 5 ? 'admitted' : 'limit_exhausted')
@@ -133,4 +133,18 @@ test('a comment rejected before entering the queue spends nothing', async t => {
     ...job(id), id: index + 1, name, conclusion: 'skipped', steps: [],
   })))
   assert.equal(await budget(task, { ...env, OPENCODE_LIMIT_ONE_PR: '42' }), 'admitted')
+})
+
+test('review cannot spend against incomplete history or repeat an admitted release SHA', async t => {
+  const eventKey = 'a'.repeat(40)
+  const review = { number: 42, role: 'review', eventKey }
+  const runs = [90, 1].map(id => run(id, eventKey, 42, 'review'))
+  const earlier = { ...job(1), name: 'analyze', steps: [] }
+  history(t, runs, () => [earlier], 'opencode-review.yml')
+  await assert.rejects(budget(review, env))
+  earlier.conclusion = 'cancelled'
+  earlier.steps = job(1).steps
+  assert.equal(await budget(review, env), 'duplicate')
+  earlier.steps[0].conclusion = 'skipped'
+  assert.equal(await budget(review, env), 'admitted')
 })
