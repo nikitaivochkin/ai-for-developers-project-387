@@ -218,7 +218,9 @@ async function summary(answer, env, run) {
   }
   for (const { key } of questions) addKey('q:', key)
   for (const { key, action, number, comment } of findings) {
-    addKey('f:', key)
+    const regression = action === 'regression'
+    if (keys.has((regression ? 'f:' : 'r:') + key)) throw new RunFailure('invalid')
+    addKey(regression ? 'r:' : 'f:', key)
     if (typeof action !== 'string' || !Object.hasOwn(actions, action) ||
         (action === 'commented' ? !id(comment) : comment !== undefined) ||
         (action === 'deferred' ? created !== 3 || number !== undefined :
@@ -303,11 +305,13 @@ gh api --method POST ${issues} -f title='ЗАГОЛОВОК' -f body='ТЕКСТ
 без повторных публикаций в этих задачах.
 В описании и каждом комментарии журнала используй один формат. Вместо ЗАПИСЬ передай текст с переносами строк:
 ${journalMarker}
-<!-- docs-audit-keys: ["f:KEY","q:KEY"] -->
+<!-- docs-audit-keys: ["f:KEY","r:KEY","q:KEY"] -->
 ${run}
 ПОЛНЫЙ ИТОГ НА РУССКОМ
-В JSON-массиве укажи по одному элементу для каждой текущей находки (f: и её key) и каждого вопроса
-(q: и его key), для пустого результата используй []. Сохраняй прежние ключи при перефразировании.
+В JSON-массиве укажи каждый текущий key с одним префиксом. Для action=regression используй r:,
+для остальных находок f:, для вопросов q:. Для пустого результата используй [].
+Сохраняй key при перефразировании и при возврате проблемы после исправления.
+Переход от f: к r: требует записи в журнале. Повтор той же регрессии сохраняет r:.
 Если журнала до запуска не было, создай один даже при отсутствии расхождений и верни action=created:
 gh api --method POST ${issues} -f title='Журнал аудита документации' -f body='ЗАПИСЬ' --jq .number
 Только для ранее существовавшего журнала сравни итог с последней записью Bot github-actions[bot]
@@ -333,7 +337,7 @@ findings — массив подтверждённых расхождений в
 где action — created, known, commented, wontfix или regression, N — номер задачи числом.
 Сверх лимита укажи action=deferred, опусти number. Только для commented добавь поле comment с числовым id комментария в задаче.
 questions — массив объектов {"key":"ключ","text":"спорный вопрос и основания"}.
-Ключи вопросов задавай по тем же правилам, что и для находок. Префиксы f: и q: нужны только в журнале.
+Ключи вопросов задавай по тем же правилам, что и для находок. Префиксы f:, r: и q: нужны только в журнале.
 Если находок или вопросов нет, используй пустые массивы.`
   // Keep external directories closed. Only the temporary copy is visible to read.
   writeFileSync(local, readFileSync(file), { flag: 'wx', mode: 0o600 })

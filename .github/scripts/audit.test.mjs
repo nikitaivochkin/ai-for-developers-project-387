@@ -536,17 +536,47 @@ test('an unreadable next page cannot substantiate a claimed match', t => {
 const declined = { ...human, state: 'closed', labels: [{ name: 'wontfix' }] }
 const completed = { ...human, number: 82, state: 'closed', state_reason: 'completed' }
 
-for (const [issue, action] of [[declined, 'regression'], [completed, 'wontfix']]) {
+for (const [issue, action, key] of [
+  [declined, 'regression', 'r:booking.select-day'], [completed, 'wontfix', 'f:booking.select-day'],
+]) {
   test('closed issue cannot be reported as ' + action + ' against the owner decision', t => {
     const response = { ...clean, findings: [{ ...known, number: issue.number, action }] }
     const { status, summary } = analyze(t, reply(response), ({ github }) => {
       github[page + 1] = [issue]
-      github.journal.body = journalBody(['f:booking.select-day'], runUrl, finding.problem, issueUrl)
+      github.journal.body = journalBody([key], runUrl, finding.problem, issueUrl)
     })
     assert.equal(status, 1)
     assert.match(summary, /проверка не завершена/i)
   })
 }
+
+test('a known issue returning after completion needs one journal update for the regression', t => {
+  const findings = [{ ...known, action: 'regression' }]
+  const unchanged = { ...clean, findings, journal: { number: 77, action: 'unchanged' } }
+  const entry = { ...comment, body: journalBody(['r:booking.select-day'], runUrl, 'Возможная регрессия.', issueUrl) }
+  function setup({ github }) {
+    github[page + 1] = [{ ...completed, number: 81 }]
+    github.journal = previous
+  }
+  const missed = analyze(t, reply(unchanged), setup)
+  assert.equal(missed.status, 1)
+  assert.match(missed.summary, /проверка не завершена/i)
+
+  const recorded = analyze(t, reply({ ...updated, findings }), context => {
+    setup(context)
+    context.github[issuesApi + '/comments/88'] = entry
+  })
+  assert.equal(recorded.status, 0, recorded.log)
+  assert.ok(recorded.summary.includes(journalUrl + '#issuecomment-88'))
+
+  const repeat = analyze(t, reply(unchanged), context => {
+    setup(context)
+    context.env.GITHUB_RUN_ATTEMPT = '2'
+    context.github[comments + 1] = [entry]
+  })
+  assert.equal(repeat.status, 0, repeat.log)
+  assert.match(repeat.summary, /регресси/i)
+})
 
 test('closed findings distinguish a declined change from a possible regression', t => {
   const response = { ...clean, findings: [
@@ -555,7 +585,7 @@ test('closed findings distinguish a declined change from a possible regression',
   ] }
   const { status, summary, cwd, log } = analyze(t, reply(response), ({ github }) => {
     github[page + 1] = [declined, completed]
-    github.journal.body = journalBody(['f:booking.select-day', 'f:slot.duration'], runUrl, finding.problem, issueUrl)
+    github.journal.body = journalBody(['f:booking.select-day', 'r:slot.duration'], runUrl, finding.problem, issueUrl)
   })
   assert.equal(status, 0, log)
   assert.ok(summary.includes(issueUrl))
