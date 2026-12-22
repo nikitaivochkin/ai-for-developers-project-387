@@ -38,9 +38,10 @@ export function validatePublication(task, info, paths) {
     throw new Error('Invalid comparison')
   }
 
-  if (task.pr) return
-  const linked = new Set([task.number])
-  if (/\bimplement-spec\b/i.test(task.request) || specification != null || approval || tickets?.length) {
+  if (task.pr && [specification, tickets, approval, closes].every(field => field === undefined)) return
+  const source = sourceIssue(task, process.env.BRANCH, info)
+  const linked = new Set([source])
+  if (task.pr || /\bimplement-spec\b/i.test(task.request) || specification != null || approval || tickets?.length) {
     const prefix = 'https://github.com/' + process.env.GITHUB_REPOSITORY + '/issues/'
     if (!number(specification) || !text(approval) || !approval.startsWith(prefix) ||
         !/^[1-9]\d*#issuecomment-[1-9]\d*$/.test(approval.slice(prefix.length)) ||
@@ -55,9 +56,45 @@ export function validatePublication(task, info, paths) {
       !closes.every(id => linked.has(id))) throw new Error('Unknown issue')
 }
 
+function sourceIssue(task, branch, info) {
+  if (!task.pr) return task.number
+  const generated = branch.match(/^opencode\/issue-([1-9]\d*)-\d+$/)
+  const source = generated ? Number(generated[1]) : info.sourceIssue
+  if (!number(source) || source === task.number) throw new Error('Missing source issue')
+  return source
+}
+
 export function subject(task, branch, info) {
-  const source = branch.match(/^opencode\/issue-([1-9]\d*)-\d+$/)?.[1] ?? task.number
+  const source = sourceIssue(task, branch, info)
   return `${info.message} (#${source})`
+}
+
+// Bind the rendered block to the original scope. A checksum detects edits, not authorship.
+function ticketDigest(source, info, contents) {
+  const numbers = info.tickets.map(ticket => ticket.number).sort((a, b) => a - b)
+  const scope = [source, info.specification, info.approval, numbers]
+  return createHash('sha256').update(JSON.stringify(scope)).update(contents).digest('hex')
+}
+
+function ticketBlock(source, info) {
+  const lines = info.tickets.map(ticket => `- #${ticket.number} — ${ticket.result}`)
+  if (info.closes.length) lines.push('', ...info.closes.map(id => 'Closes #' + id))
+  const contents = lines.join('\n')
+  return `<!-- opencode:results ${ticketDigest(source, info, contents)} -->\n${contents}\n<!-- /opencode:results -->`
+}
+
+export function updatedDescription(task, info, body = '') {
+  const result = description(task, info)
+  if (info.tickets) {
+    const source = sourceIssue(task, process.env.BRANCH, info)
+    const block = /^<!-- opencode:results ([0-9a-f]{64}) -->\r?\n([\s\S]*?)\r?\n<!-- \/opencode:results -->$/m.exec(body)
+    if (!block || body.split('opencode:results').length !== 3 ||
+        ticketDigest(source, info, block[2].replaceAll('\r\n', '\n')) !== block[1]) {
+      throw new Error('Missing or changed ticket results')
+    }
+    body = body.replace(block[0], () => ticketBlock(source, info))
+  }
+  return body ? body + '\n\n' + result : result
 }
 
 export function description(task, info, commentId) {
@@ -71,7 +108,7 @@ export function description(task, info, commentId) {
     lines.push('## Задачи', '', 'Обращение #' + task.number)
     if (info.specification) {
       lines.push('Спецификация #' + info.specification, `[Согласование владельца](${info.approval})`, '')
-      for (const ticket of info.tickets) lines.push(`- #${ticket.number} — ${ticket.result}`)
+      lines.push(ticketBlock(task.number, info))
     } else {
       lines.push(`[Поручение владельца](${repo}/issues/${task.number}#issuecomment-${commentId})`)
     }
@@ -84,7 +121,7 @@ export function description(task, info, commentId) {
     '', `- [\`mise run check\` прошёл](${run}) для \`${CHECKED_SHA}\`.`,
     comparisonResult(info),
     `- [Проверить задание chromium после push](${repo}/commit/${CHECKED_SHA}/checks). Артефакт \`browser-${CHECKED_SHA}-<попытка>\`.`)
-  if (!task.pr && info.closes.length) lines.push('', ...info.closes.map(id => 'Closes #' + id))
+  if (!task.pr && !info.specification && info.closes.length) lines.push('', ...info.closes.map(id => 'Closes #' + id))
   return lines.join('\n')
 }
 

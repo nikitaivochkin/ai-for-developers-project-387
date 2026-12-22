@@ -33,12 +33,19 @@ function runner(t, event) {
   writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify(event))
   writeFileSync(join(cwd, 'mock.mjs'), `
     import { readFileSync, appendFileSync } from 'node:fs'
+    let approvalRead = false
+    let pullRead = false
     globalThis.fetch = async (url, options) => {
       const data = JSON.parse(readFileSync('github'))
       if (options.headers.Authorization === 'Bearer pr-token' && url.endsWith('/git/ref/heads/opencode/issue-12-481'))
         return Response.json({ ref: 'refs/heads/opencode/issue-12-481', object: { sha: data.sha } })
+      if (url.endsWith('/git/ref/heads/master')) {
+        const sha = approvalRead && data.pull?.afterApproval || data.master
+        return Response.json({ ref: 'refs/heads/master', object: { sha } })
+      }
       if (options.headers.Authorization !== 'Bearer actions-token') throw new Error('wrong token')
-      if (options.method === 'PATCH' && url === 'https://api.github.com/repos/octocat/calendar/pulls/12') {
+      const pullUrl = 'https://api.github.com/repos/octocat/calendar/pulls/' + (data.pull?.number ?? 12)
+      if (options.method === 'PATCH' && url === pullUrl) {
         appendFileSync('updates', options.body)
         return Response.json({ ...data.pull, ...JSON.parse(options.body) })
       }
@@ -58,21 +65,26 @@ function runner(t, event) {
           steps: [{ name: 'OpenCode admission', conclusion: 'success' }] }
         return Response.json({ total_count: 1, jobs: [job] })
       }
-      if (url.endsWith('/issues/comments/100')) return Response.json({
-        html_url: 'https://github.com/octocat/calendar/issues/12#issuecomment-100',
-        user: { login: data.pull?.approver ?? 'octocat', type: 'User' },
-      })
+      if (url.endsWith('/issues/comments/100')) {
+        approvalRead = true
+        return Response.json({
+          html_url: 'https://github.com/octocat/calendar/issues/12#issuecomment-100',
+          user: { login: data.pull?.approver ?? 'octocat', type: 'User' },
+        })
+      }
       if (url.includes('/comments?')) return Response.json([])
-      if (url === 'https://api.github.com/repos/octocat/calendar/git/ref/heads/master')
-        return Response.json({ ref: 'refs/heads/master', object: { sha: data.sha } })
-      if (url === 'https://api.github.com/repos/octocat/calendar/pulls/12') return Response.json(data.pull)
+      if (url === pullUrl) {
+        if (pullRead && data.pull?.changedBody) return Response.json({ ...data.pull, body: data.pull.changedBody })
+        pullRead = true
+        return Response.json(data.pull)
+      }
       if (url === 'https://api.github.com/repos/octocat/calendar/git/ref/heads/' + data.pull?.head?.ref && data.sha)
         return Response.json({ ref: 'refs/heads/' + data.pull.head.ref, object: { sha: data.sha } })
       return new Response('', { status: 404 })
     }
   `)
-  function github(pull, sha, runs) {
-    writeFileSync(join(cwd, 'github'), JSON.stringify({ pull, sha, runs }))
+  function github(pull, sha, runs, master = sha) {
+    writeFileSync(join(cwd, 'github'), JSON.stringify({ pull, sha, runs, master }))
   }
   github({ state: 'open', head }, head.sha)
   function step(mode, ...args) {
@@ -154,14 +166,19 @@ function checkout(t, event, ref = head.ref) {
   return { ...fixture, git }
 }
 
-const publication = {
+const details = {
   message: 'docs(calendar): уточнить правила записи',
-  specification: 13, approval: 'https://github.com/octocat/calendar/issues/12#issuecomment-100',
-  tickets: [{ number: 14, result: 'Уточнены правила записи' }, { number: 15, result: 'Осталось проверить миграцию' }],
-  closes: [14], review: 'Проверены ссылки и примеры',
+  review: 'Проверены ссылки и примеры',
   risk: 'Ошибка в расписании', affected: 'Гости', coverage: 'Примеры проверяют смежные интервалы',
   revert: 'git revert коммита', recovery: 'Сверить прежний пример', data: 'Данные не меняются',
   comparison: null, reason: 'Меняется только документация',
+}
+const revision = { ...details, sourceIssue: 7 }
+const publication = {
+  ...details,
+  specification: 13, approval: 'https://github.com/octocat/calendar/issues/12#issuecomment-100',
+  tickets: [{ number: 14, result: 'Уточнены правила записи' }, { number: 15, result: 'Осталось проверить миграцию' }],
+  closes: [14],
 }
 const ready = 'Ready\n' + JSON.stringify(publication) + '\nOPENCODE_PUBLISH'
 
@@ -199,7 +216,7 @@ test('only staged edits cross runners, with trusted config and no PAT in OpenCod
   assert.doesNotMatch(patch, /private|notes/)
 })
 
-function patchFor(fixture, info = publication) {
+function patchFor(fixture, info = fixture.env.BRANCH === 'opencode/issue-12-481' ? publication : revision) {
   const { cwd, git } = fixture
   writeFileSync(join(cwd, 'work', 'README.md'), 'updated\n')
   mkdirSync(join(cwd, 'edits'))
@@ -244,7 +261,7 @@ test('changing only the message after verification prevents publication', t => {
   const { cwd, env, git, step } = fixture
   checkedPatch(fixture)
   writeFileSync(join(cwd, 'edits', 'publication.json'), JSON.stringify({
-    ...publication, message: 'docs(calendar): уточнить правила отмены',
+    ...revision, message: 'docs(calendar): уточнить правила отмены',
   }))
   assert.equal(step('push', 'send').status, 1)
   assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH), env.BASE_SHA)
@@ -266,16 +283,16 @@ test('publication pushes a new agent commit to the issue branch or only the veri
     assert.equal(git('-C', 'origin', 'log', '-1', '--format=%an', env.BRANCH), 'opencode-agent')
     assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH + '^'), env.BASE_SHA)
     assert.equal(git('-C', 'origin', 'log', '-1', '--format=%s', env.BRANCH),
-      'docs(calendar): уточнить правила записи (#12)')
+      event === issue ? 'docs(calendar): уточнить правила записи (#12)' : 'docs(calendar): уточнить правила записи (#7)')
   }
 })
 
 test('updating a generated PR retains the source issue number in the commit', t => {
-  const fixture = checkout(t, general, 'opencode/issue-7-361')
+  const fixture = checkout(t, general, 'opencode/issue-9-361')
   const { env, git, step } = fixture
   checkedPatch(fixture)
   assert.equal(step('push', 'send').status, 0)
-  assert.match(git('-C', 'origin', 'log', '-1', '--format=%s', env.BRANCH), /\(#7\)$/)
+  assert.match(git('-C', 'origin', 'log', '-1', '--format=%s', env.BRANCH), /\(#9\)$/)
 })
 
 test('a racing deletion or issue branch collision cannot be overwritten by the push', t => {
@@ -308,7 +325,7 @@ test('only issue changes open one PR with an explicit branch, base and the dedic
     env.BRANCH = 'opencode/issue-12-481'
     assert.equal(step('create').status, 1)
     assert.equal(existsSync(log), false)
-    fixture.github(null, env.CHECKED_SHA)
+    fixture.github(null, env.CHECKED_SHA, undefined, env.BASE_SHA)
     const created = step('create')
     if (event !== issue) {
       assert.equal(existsSync(log), false)
@@ -549,7 +566,7 @@ test('substituting the PR evidence without changing the commit stops the push', 
   const { cwd, git, step, env } = fixture
   checkedPatch(fixture)
   writeFileSync(join(cwd, 'edits', 'publication.json'), JSON.stringify({
-    ...publication, reason: 'Заменено после проверки',
+    ...revision, reason: 'Заменено после проверки',
   }))
   assert.equal(step('push', 'send').status, 1)
   assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH), env.BASE_SHA)
@@ -570,7 +587,7 @@ test('both PR command types append evidence to the latest owner text for the che
     const fixture = checkout(t, event)
     const { cwd, env, step, github } = fixture
     checkedPatch(fixture, {
-      ...publication, message: 'fix(api): сохранить выбранное время',
+      ...revision, message: 'fix(api): сохранить выбранное время',
       comparison: {
         kind: 'fix', file: 'backend/tests/test_retry.py', test: 'test_retry',
         expected: 'wrong time', neighbor: 'test_success',
@@ -617,5 +634,128 @@ test('changing the live source after a successful check stops publication', t =>
     assert.equal(step('push', 'send').status, 1)
     assert.equal(git('-C', 'origin', 'branch', '--list', env.BRANCH), event === issue ? '' : env.BRANCH)
     if (event !== issue) assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH), env.BASE_SHA)
+  }
+})
+
+test('master advancing during approval verification stops the issue branch push', t => {
+  const fixture = checkout(t, issue)
+  const { env, git, github, step } = fixture
+  checkedPatch(fixture)
+  github({ afterApproval: head.sha }, env.BASE_SHA)
+  assert.equal(step('push', 'send').status, 1)
+  assert.equal(git('-C', 'origin', 'branch', '--list', env.BRANCH), '')
+})
+
+test('master advancing after the issue push stops PR creation', t => {
+  const fixture = checkout(t, issue)
+  const { cwd, env, github, step } = fixture
+  checkedPatch(fixture)
+  assert.equal(step('push', 'send').status, 0)
+  github(null, env.CHECKED_SHA, undefined, head.sha)
+  env.GH_TOKEN = 'pr-token'
+  writeFileSync(join(cwd, 'gh'), '#!/bin/sh\ntouch gh-call\n', { mode: 0o700 })
+  assert.equal(step('create').status, 1)
+  assert.equal(existsSync(join(cwd, 'gh-call')), false)
+})
+
+test('a concurrent owner edit stops the update before PATCH', t => {
+  const fixture = checkout(t, general)
+  const { cwd, env, github, step } = fixture
+  checkedPatch(fixture)
+  github({ state: 'open', head: { ...head, sha: env.CHECKED_SHA },
+    body: 'Старый текст', changedBody: 'Дополнение владельца' }, env.CHECKED_SHA)
+  assert.equal(step('update').status, 1)
+  assert.equal(existsSync(join(cwd, 'updates')), false)
+})
+
+test('a custom PR branch requires a positive issue number distinct from the PR', t => {
+  for (const sourceIssue of [undefined, 0, -3, 12]) {
+    const fixture = checkout(t, general)
+    patchFor(fixture, { ...details, sourceIssue })
+    fixture.git('clone', 'origin', 'candidate')
+    assert.equal(fixture.step('prepare', 'candidate').status, 1)
+  }
+})
+
+test('a final publication record without a marker cannot reach the discussion', t => {
+  const { cwd, step } = checkout(t, issue)
+  fakeCLI(cwd, 'answer(' + JSON.stringify('Draft\n' + JSON.stringify(publication)) + ')')
+  assert.equal(step('run', 'work').output, 'failure=invalid\n')
+  for (const file of ['changes.patch', 'publication.json', 'opencode-answer']) {
+    assert.equal(existsSync(join(cwd, file)), false)
+  }
+})
+
+test('an ordinary JSON example remains in the reply', t => {
+  const { cwd, step } = checkout(t, issue)
+  const answer = 'Пример\n{"message":"hello","data":true}'
+  fakeCLI(cwd, 'answer(' + JSON.stringify(answer) + ')')
+  assert.equal(step('run', 'work').status, 0)
+  assert.equal(readFileSync(join(cwd, 'opencode-answer'), 'utf8'), answer)
+})
+
+test('a credential encoded in publication JSON is rejected after decoding', t => {
+  const { cwd, step, git } = checkout(t, issue)
+  writeFileSync(join(cwd, 'work', 'README.md'), 'updated\n')
+  git('-C', 'work', 'add', 'README.md')
+  const answer = ready.replace(publication.risk, 'fixture-\\u006bey')
+  fakeCLI(cwd, 'answer(' + JSON.stringify(answer) + ')')
+  assert.equal(step('run', 'work').output, 'failure=unsafe\n')
+  assert.equal(existsSync(join(cwd, 'publication.json')), false)
+})
+
+function initialDescription(t) {
+  const fixture = checkout(t, issue)
+  const { cwd, env, github, step } = fixture
+  checkedPatch(fixture)
+  github(null, env.CHECKED_SHA, undefined, env.BASE_SHA)
+  env.GH_TOKEN = 'pr-token'
+  writeFileSync(join(cwd, 'gh'), '#!' + process.execPath + '\n' +
+    "require('node:fs').writeFileSync('body', process.argv[process.argv.indexOf('--body') + 1])",
+  { mode: 0o700 })
+  assert.equal(step('create').status, 0)
+  return readFileSync(join(cwd, 'body'), 'utf8')
+}
+
+function ticketRevision(t, body, changes = {}) {
+  const fixture = checkout(t, { ...general, issue: { number: 18, pull_request: {} } }, 'opencode/issue-12-481')
+  const { env, github } = fixture
+  checkedPatch(fixture, {
+    ...publication, closes: [13, 15],
+    tickets: [publication.tickets[0], { number: 15, result: 'Миграция проверена' }], ...changes,
+  })
+  const refresh = sha => github({ number: 18, state: 'open', head: { ...head, ref: env.BRANCH, sha }, body }, sha)
+  refresh(env.BASE_SHA)
+  return { ...fixture, refresh }
+}
+
+test('a completed ticket updates only generated results and selective closing links', t => {
+  const original = initialDescription(t)
+  const body = 'Текст владельца\n' + original + '\nДополнение владельца'
+  const { cwd, env, step, refresh } = ticketRevision(t, body)
+  assert.equal(step('push', 'send').status, 0)
+  refresh(env.CHECKED_SHA)
+  assert.equal(step('update').status, 0)
+  const updated = JSON.parse(readFileSync(join(cwd, 'updates'))).body
+  assert.match(updated, /#15 — Миграция проверена/)
+  assert.doesNotMatch(updated, /Осталось проверить миграцию/)
+  assert.deepEqual(updated.match(/^Closes #\d+$/gm), ['Closes #13', 'Closes #15'])
+  for (const text of ['Текст владельца', 'Дополнение владельца', publication.approval, publication.tickets[0].result,
+    original.slice(original.indexOf('## Риск')), env.CHECKED_SHA]) assert.ok(updated.includes(text))
+})
+
+test('ambiguous or owner-edited results and different ticket sets stop publication', t => {
+  const original = initialDescription(t)
+  for (const [body, changes] of [
+    ['Описание владельца'], [original + '\n' + original],
+    [original.replace('Осталось проверить миграцию', 'Уточнение владельца')],
+    [original, { tickets: [{ number: 18, result: 'Другой тикет' }], closes: [18] }],
+  ]) {
+    const { cwd, env, step, git, refresh } = ticketRevision(t, body, changes)
+    assert.equal(step('push', 'send').status, 1)
+    assert.equal(git('-C', 'origin', 'rev-parse', env.BRANCH), env.BASE_SHA)
+    refresh(env.CHECKED_SHA)
+    assert.equal(step('update').status, 1)
+    assert.equal(existsSync(join(cwd, 'updates')), false)
   }
 })

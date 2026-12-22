@@ -214,22 +214,30 @@ async function main(mode, cwd) {
     let answer = result.replace(/(?:^|\r?\n)OPENCODE_PUBLISH$/, '').trimEnd()
     if (!answer) throw new RunFailure('invalid')
     const patch = answer !== result && cwd ? stagedPatch(cwd, attachment) : null
-    if ([env.OPENCODE_API_KEY, env.GH_TOKEN].some(value => value && (answer.includes(value) || patch?.includes(value)))) {
+    const credentials = [env.OPENCODE_API_KEY, env.GH_TOKEN].filter(Boolean)
+    if (credentials.some(value => answer.includes(value) || patch?.includes(value))) {
       throw new RunFailure('unsafe')
     }
-    if (answer !== result) {
-      if (!patch?.length) throw new RunFailure('invalid')
-      const split = answer.lastIndexOf('\n')
-      let publication
+    const split = answer.lastIndexOf('\n')
+    const lastLine = answer.slice(split + 1).trim()
+    let publication
+    if (lastLine.startsWith('{')) {
       try {
-        publication = JSON.parse(answer.slice(split + 1))
+        publication = JSON.parse(lastLine)
       } catch {
-        throw new RunFailure('invalid')
+        if (answer !== result) throw new RunFailure('invalid')
       }
+    }
+    if (answer === result && publication &&
+        ['message', 'comparison', 'risk', 'recovery', 'review'].every(key => Object.hasOwn(publication, key))) {
+      throw new RunFailure('invalid')
+    }
+    if (answer !== result) {
+      if (!patch?.length || !publication) throw new RunFailure('invalid')
       answer = answer.slice(0, split).trimEnd()
       if (split < 1 || !answer) throw new RunFailure('invalid')
       const metadata = JSON.stringify(publication)
-      if ([env.OPENCODE_API_KEY, env.GH_TOKEN].some(value => value && metadata.includes(value))) {
+      if (credentials.some(value => metadata.includes(value))) {
         throw new RunFailure('unsafe')
       }
       writeFileSync(join(env.RUNNER_TEMP, 'publication.json'), metadata, { flag: 'wx', mode: 0o600 })

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { comparisonResult, description, publicationFor, subject, validatePublication } from './publication.mjs'
+import { comparisonResult, description, publicationFor, subject, updatedDescription, validatePublication } from './publication.mjs'
 
 export function stagedPatch(cwd, attachment) {
   // A broad git add could capture the temporary --file attachment before cleanup.
@@ -49,6 +49,11 @@ export async function targetFor(task) {
   return { branch: head.ref, sha: head.sha, body: pull.body }
 }
 
+async function verifyMaster(task) {
+  const source = await targetFor(task)
+  if (!source || source.sha !== process.env.BASE_SHA) throw new Error('Changed master')
+}
+
 export async function commitChanges(task, target, cwd, date, mode) {
   if (!date) throw new Error('Missing comment date')
   const patch = join(process.env.RUNNER_TEMP, 'edits', 'changes.patch')
@@ -75,6 +80,8 @@ export async function commitChanges(task, target, cwd, date, mode) {
     if (comment.html_url !== info.approval || comment.user?.type !== 'User' ||
         comment.user.login !== process.env.GITHUB_REPOSITORY_OWNER) throw new Error('Invalid approval')
   }
+  if (task.pr) updatedDescription(task, info, target.body)
+  else await verifyMaster(task)
   // Compare-and-swap: refuse even a deletion or a new branch appearing after verification.
   const ref = `refs/heads/${target.branch}`
   const expected = task.pr ? target.sha : ''
@@ -89,6 +96,7 @@ export async function createPullRequest(task, commentId) {
     throw new Error('Changed PR source')
   }
   const info = publicationFor()
+  await verifyMaster(task)
   return execFileSync('gh', [
     'pr', 'create', '--repo', GITHUB_REPOSITORY, '--base', 'master', '--head', BRANCH,
     '--title', subject(task, BRANCH, info), '--body', description(task, info, commentId),
@@ -100,8 +108,10 @@ export async function updatePullRequest(task) {
   if (!task.pr) throw new Error('Expected PR')
   const target = await targetFor(task)
   if (!target || target.sha !== CHECKED_SHA || target.branch !== BRANCH) throw new Error('Changed PR head')
-  const result = description(task, publicationFor())
-  const body = target.body ? target.body + '\n\n' + result : result
+  const body = updatedDescription(task, publicationFor(), target.body)
+  const latest = await pullRequest(task.number)
+  if (latest?.state !== 'open' || latest.head.sha !== CHECKED_SHA || latest.head.ref !== BRANCH ||
+      latest.head.repo?.full_name !== GITHUB_REPOSITORY || latest.body !== target.body) throw new Error('Changed PR')
   const response = await fetch(`https://api.github.com/repos/${GITHUB_REPOSITORY}/pulls/${task.number}`, {
     method: 'PATCH',
     headers: { Authorization: `Bearer ${GH_TOKEN}`, 'Content-Type': 'application/json' },
